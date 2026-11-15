@@ -23,6 +23,7 @@ import {
 	shouldSkipRepoFile,
 	validateGardenPluginManifest,
 } from "./manifest";
+import { absolutizeReadmeLinks, readmeUrls } from "./readme";
 
 const logger = Logger.get("garden-plugin-manager");
 
@@ -52,6 +53,12 @@ type PathSettings = Pick<
  * only copies files.
  */
 export class GardenPluginManager {
+	/**
+	 * Called after each write to the garden repo, so the site update
+	 * tracker can follow the build it starts.
+	 */
+	onSiteChanged: (() => void) | null = null;
+
 	constructor(
 		private userGardenConnection: RepositoryConnection,
 		private settings: PathSettings,
@@ -132,6 +139,7 @@ export class GardenPluginManager {
 		if (!response) {
 			throw new Error("Could not update the plugin registry");
 		}
+		this.onSiteChanged?.();
 	}
 
 	/**
@@ -273,6 +281,31 @@ export class GardenPluginManager {
 
 			return [];
 		}
+	}
+
+	/**
+	 * Fetch a community plugin's README (owner/name), with repo-relative
+	 * links and images made absolute. Uses raw.githubusercontent.com like
+	 * {@link fetchCommunityPlugins}, so it costs no API rate limit.
+	 * Returns undefined when the repo has no README.
+	 */
+	async fetchReadme(repo: string): Promise<string | undefined> {
+		for (const url of readmeUrls(repo)) {
+			try {
+				const response = await axios.get<string>(url, {
+					responseType: "text",
+					transformResponse: (data) => data,
+				});
+
+				if (typeof response.data === "string") {
+					return absolutizeReadmeLinks(response.data, repo);
+				}
+			} catch {
+				// Try the next casing; a 404 is expected for all but one.
+			}
+		}
+
+		return undefined;
 	}
 
 	/**
@@ -467,6 +500,7 @@ export class GardenPluginManager {
 			deletions,
 			message: `${action} garden plugin ${remote.manifest.id} (${remote.manifest.version})`,
 		});
+		this.onSiteChanged?.();
 	}
 
 	/**
@@ -504,5 +538,6 @@ export class GardenPluginManager {
 			deletions: files,
 			message: `Uninstall garden plugin ${id}`,
 		});
+		this.onSiteChanged?.();
 	}
 }

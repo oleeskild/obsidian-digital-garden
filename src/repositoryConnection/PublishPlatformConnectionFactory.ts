@@ -15,7 +15,9 @@ const DEFAULT_FORESTRY_BASE_URL = "https://api.forestry.md/app";
 export default class PublishPlatformConnectionFactory {
 	static createBaseGardenConnection(
 		token?: string,
-	): IPublishPlatformConnection {
+	): Required<
+		Pick<IPublishPlatformConnection, "octoKit" | "userName" | "pageName">
+	> {
 		return this.createGitHubConnection("oleeskild", "digitalgarden", token);
 	}
 
@@ -29,7 +31,9 @@ export default class PublishPlatformConnectionFactory {
 		userName: string,
 		pageName: string,
 		token?: string,
-	): IPublishPlatformConnection {
+	): Required<
+		Pick<IPublishPlatformConnection, "octoKit" | "userName" | "pageName">
+	> {
 		return {
 			octoKit: new Octokit({
 				auth: token || undefined,
@@ -96,6 +100,9 @@ export default class PublishPlatformConnectionFactory {
 				userName: settings.githubUserName,
 				pageName: settings.githubRepo,
 				contentBaseDir: settings.contentBaseDir,
+				branch: settings.publishBranch,
+				notesDirectory: settings.notesDirectory,
+				assetsDirectory: settings.assetsDirectory,
 			});
 		} else if (settings.publishPlatform === PublishPlatform.ForestryMd) {
 			const userName = "Forestry";

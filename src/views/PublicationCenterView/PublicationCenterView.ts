@@ -1,42 +1,37 @@
-import {
-	ItemView,
-	WorkspaceLeaf,
-	TFile,
-	Setting,
-	Platform,
-	type App,
-} from "obsidian";
+import { ItemView, WorkspaceLeaf, TFile, type App } from "obsidian";
 import { mount, unmount } from "svelte";
 import DigitalGardenSettings from "../../models/settings";
 import Publisher from "../../publisher/Publisher";
 import PublishStatusManager from "../../publisher/PublishStatusManager";
 import DigitalGardenSiteManager from "../../repositoryConnection/DigitalGardenSiteManager";
+import type { SiteUpdateTracker } from "../../forestry/SiteUpdateTracker";
 import { VIEW_TYPE, VIEW_DISPLAY_TEXT, VIEW_ICON } from "./constants";
+import { findHomePageFiles } from "../../publishFile/homePage";
 import PublicationCenter from "./PublicationCenter.svelte";
-import {
-	GitProvider,
-	PublicationProvider,
-	platformForProvider,
-} from "../../models/PublicationProvider";
+import type { CenterTarget } from "./site/target";
 
 interface PublicationCenterViewPlugin {
 	app: App;
+	manifest: { id: string };
+	saveSettings: () => Promise<void>;
 	settings: DigitalGardenSettings;
-	appVersion?: string;
+	siteUpdateTracker: SiteUpdateTracker | null;
+	openHomePagePicker: () => void;
 }
 
 export class PublicationCenterView extends ItemView {
 	private plugin: PublicationCenterViewPlugin;
 	private component?: ReturnType<typeof mount>;
-	private refreshApi?: { maybeRefresh: () => void };
-	private provider: PublicationProvider;
+	private refreshApi?: {
+		maybeRefresh: () => void;
+		show: (target: CenterTarget) => void;
+	};
+	// Where to open, if asked before the component registered its API.
+	private pendingTarget: CenterTarget | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: PublicationCenterViewPlugin) {
 		super(leaf);
 		this.plugin = plugin;
-
-		this.provider =
-			plugin.settings.publicationProvider ?? PublicationProvider.Git;
 	}
 
 	getViewType(): string {
@@ -52,11 +47,10 @@ export class PublicationCenterView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
-		this.contentEl.empty();
-		this.contentEl.addClass("dg-publication-center-view");
-		this.renderProviderPicker();
-		this.mountCenter();
+		this.remountComponent();
 
+		// Refresh quietly whenever this view becomes the active leaf, so it
+		// reflects edits made while it was in the background.
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", (leaf) => {
 				if (leaf === this.leaf) this.maybeRefresh();
@@ -64,26 +58,19 @@ export class PublicationCenterView extends ItemView {
 		);
 	}
 
+	/**
+	 * (Re)mount the Svelte component from current plugin state. Called on
+	 * open and again when settings change something the view captures as
+	 * props (e.g. the publish platform's site-update tracker).
+	 */
 	remountComponent(): void {
-		if (this.component) unmount(this.component);
-		this.component = undefined;
-		this.contentEl.empty();
-		this.contentEl.addClass("dg-publication-center-view");
-		this.mountCenter();
-	}
+		const { app, settings } = this.plugin;
 
-	private mountCenter(): void {
-		const { app } = this.plugin;
-
-		const settings = new Proxy(this.plugin.settings, {
-			get: (target, property, receiver) =>
-				property === "publishPlatform"
-					? platformForProvider(
-							this.provider,
-							target.gitProvider ?? GitProvider.GitHub,
-					  )
-					: Reflect.get(target, property, receiver),
-		});
+		if (this.component) {
+			unmount(this.component);
+			this.component = undefined;
+			this.refreshApi = undefined;
+		}
 
 		const siteManager = new DigitalGardenSiteManager(
 			app.metadataCache,
@@ -94,45 +81,35 @@ export class PublicationCenterView extends ItemView {
 
 		const statusManager = new PublishStatusManager(siteManager, publisher);
 
+		this.contentEl.empty();
+		this.contentEl.addClass("dg-publication-center-view");
+
 		this.component = mount(PublicationCenter, {
-			target: this.contentEl.createDiv({ cls: "dg-pc-provider-content" }),
+			target: this.contentEl,
 			props: {
 				siteManager,
 				publisher,
 				statusManager,
+				// Only set for gardens hosted on Forestry.md.
+				siteUpdateTracker: this.plugin.siteUpdateTracker,
+				// Only Forestry gardens get the "no home page" banner; the
+				// vault scan runs on each status refresh.
+				homePageMissing: this.plugin.siteUpdateTracker
+					? () => findHomePageFiles(app).length === 0
+					: null,
+				onChooseHomePage: () => this.plugin.openHomePagePicker(),
+				onOpenSettings: () => this.openSettings(),
+				app,
+				settings,
+				saveSettings: () => this.plugin.saveSettings(),
+				initialTarget: this.pendingTarget ?? { tab: "notes" },
 				openFile: (path: string) => this.openFile(path),
-				registerApi: (api: { maybeRefresh: () => void }) => {
+				registerApi: (api: NonNullable<typeof this.refreshApi>) => {
 					this.refreshApi = api;
+					this.pendingTarget = null;
 				},
 			},
 		});
-	}
-
-	private renderProviderPicker(): void {
-		new Setting(this.contentEl)
-			.setName("Publication provider")
-			.addDropdown((dropdown) => {
-				dropdown.addOption(PublicationProvider.Git, "Git");
-
-				if (Platform.isDesktop)
-					dropdown.addOption(PublicationProvider.Sftp, "SFTP");
-
-				return dropdown
-					.addOption(PublicationProvider.LocalFolder, "Local folder")
-					.addOption(PublicationProvider.Forest, "Forest")
-					.setValue(this.provider)
-					.onChange((value) => {
-						this.provider = value as PublicationProvider;
-
-						if (this.component) unmount(this.component);
-						this.component = undefined;
-
-						this.contentEl
-							.querySelector(".dg-pc-provider-content")
-							?.remove();
-						this.mountCenter();
-					});
-			});
 	}
 
 	async onClose(): Promise<void> {
@@ -143,9 +120,27 @@ export class PublicationCenterView extends ItemView {
 		this.refreshApi = undefined;
 	}
 
+	/** Switch to a tab, and optionally a section of the Site tab. */
+	show(target: CenterTarget): void {
+		if (this.refreshApi) this.refreshApi.show(target);
+		else this.pendingTarget = target;
+	}
+
 	/** Trigger a debounced background refresh (e.g. on reactivation). */
 	maybeRefresh(): void {
 		this.refreshApi?.maybeRefresh();
+	}
+
+	// Obsidian has no public API for this; the setting modal is internal.
+	private openSettings(): void {
+		const setting = (
+			this.app as unknown as {
+				setting?: { open(): void; openTabById(id: string): void };
+			}
+		).setting;
+
+		setting?.open();
+		setting?.openTabById(this.plugin.manifest.id);
 	}
 
 	private async openFile(path: string): Promise<void> {

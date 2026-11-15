@@ -67,10 +67,13 @@ export default class PublishStatusManager implements IPublishStatusManager {
 			message: "Connecting to publication provider…",
 		});
 
-		const contentTree = await (
-			await this.siteManager.getUserGardenConnection()
-		).getContent(
-			"HEAD",
+		const connection = await this.siteManager.getUserGardenConnection();
+		const branchStatus = await connection.getPublishBranchStatus?.();
+		const ref = branchStatus?.exists
+			? branchStatus.branch
+			: branchStatus?.defaultBranch ?? "HEAD";
+		const contentTree = await connection.getContent(
+			ref,
 			(progress) =>
 				onProgress?.(progress as unknown as PublishStatusProgress),
 		);
@@ -220,6 +223,9 @@ export default class PublishStatusManager implements IPublishStatusManager {
 			changedNotes,
 			deletedNotePaths,
 			deletedImagePaths,
+			...(branchStatus && !branchStatus.exists
+				? { missingPublishBranch: branchStatus }
+				: {}),
 		};
 	}
 
@@ -286,6 +292,7 @@ interface PathToRemove {
 }
 
 export interface PublishStatus {
+	missingPublishBranch?: { branch: string; defaultBranch: string };
 	unpublishedNotes: Array<CompiledPublishFile>;
 	publishedNotes: Array<CompiledPublishFile>;
 	changedNotes: Array<CompiledPublishFile>;

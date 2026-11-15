@@ -15,6 +15,7 @@ import {
 import PublishPlatformConnectionFactory from "src/repositoryConnection/PublishPlatformConnectionFactory";
 import { PublishPlatform } from "../models/PublishPlatform";
 import { LimitReachedError } from "../forestry/LimitReachedError";
+import { PublishBranchMissingError } from "../repositoryConnection/PublishBranchMissingError";
 import { imagePathBase, notePathBase } from "./paths";
 import { describeError } from "../utils/debugLog";
 import { isPathIgnored } from "./ignoredPaths";
@@ -229,7 +230,10 @@ export default class Publisher {
 
 			return failedPaths.length === 0;
 		} catch (error) {
-			if (error instanceof LimitReachedError) {
+			if (
+				error instanceof LimitReachedError ||
+				error instanceof PublishBranchMissingError
+			) {
 				throw error;
 			}
 			console.error(error);
@@ -270,7 +274,10 @@ export default class Publisher {
 
 			return { success: true };
 		} catch (error) {
-			if (error instanceof LimitReachedError) {
+			if (
+				error instanceof LimitReachedError ||
+				error instanceof PublishBranchMissingError
+			) {
 				throw error;
 			}
 			Logger.error("Batch delete failed", error);
@@ -308,7 +315,10 @@ export default class Publisher {
 
 			return { success: true };
 		} catch (error) {
-			if (error instanceof LimitReachedError) {
+			if (
+				error instanceof LimitReachedError ||
+				error instanceof PublishBranchMissingError
+			) {
 				throw error;
 			}
 			Logger.error("Batch publish failed", error);

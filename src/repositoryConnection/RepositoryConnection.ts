@@ -1,3 +1,4 @@
+import { PublishBranchMissingError } from "./PublishBranchMissingError";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Octokit } from "@octokit/core";
 import Logger from "js-logger";
@@ -35,8 +36,12 @@ interface ITreeEntry {
 interface ICommitChainState {
 	parentCommitSha: string;
 	baseTreeSha: string;
-	defaultBranch: string;
+	/** Branch whose ref is advanced after each commit. */
+	branch: string;
 }
+
+const statusOf = (error: unknown) =>
+	(error as { status?: unknown } | null)?.status;
 
 /** `" (2/5)"` for multi-commit batches, `""` for a single commit. */
 const chunkLabel = (index: number, count: number) =>
@@ -106,6 +111,10 @@ export type PublishProgressCallback = (
 	message: string,
 ) => void;
 
+export type PublishBranchStatus =
+	| { branch: string; exists: true }
+	| { branch: string; exists: false; defaultBranch: string };
+
 export class RepositoryConnection {
 	static createBaseGardenConnection(): RepositoryConnection {
 		return new RepositoryConnection({
@@ -117,6 +126,7 @@ export class RepositoryConnection {
 	private userName!: string;
 	private pageName!: string;
 	private contentBase!: string;
+	private publishBranch?: string;
 	private legacyNoteBase?: string;
 	private legacyAssetBase?: string;
 	private legacyPlatform?: PublishPlatform;
@@ -153,6 +163,7 @@ export class RepositoryConnection {
 		this.contentBase = normalizeContentBaseDir(
 			contentBaseDir ?? legacy.contentBaseDir,
 		);
+		this.publishBranch = legacy.branch?.trim() || undefined;
 		this.legacyNoteBase = legacy.notesDirectory;
 		this.legacyAssetBase = legacy.assetsDirectory;
 		this.legacyPlatform = platform;
@@ -205,6 +216,104 @@ export class RepositoryConnection {
 		};
 	}
 
+	/**
+	 * Whether the publish branch exists. Checked on every call rather than
+	 * cached: a connection can outlive the branch (deleted after a merge) or
+	 * miss it being created through another connection.
+	 */
+	private async publishBranchExists(): Promise<boolean> {
+		if (!this.publishBranch) {
+			return false;
+		}
+
+		try {
+			await this.octokit.request(
+				"GET /repos/{owner}/{repo}/git/ref/{ref}",
+				{
+					...this.getBasePayload(),
+					ref: `heads/${this.publishBranch}`,
+				},
+			);
+
+			return true;
+		} catch (error) {
+			if (statusOf(error) === 404) {
+				return false;
+			}
+
+			throw error;
+		}
+	}
+
+	/**
+	 * The ref to read when a caller asks for `ref`. `HEAD` or no ref means
+	 * the garden's own branch: the publish branch when it exists. When it is
+	 * missing, reads use the default branch so screens still load; writes
+	 * fail instead (see {@link getWriteBranch}).
+	 */
+	private async resolveReadRef<T extends string | undefined>(
+		ref: T,
+	): Promise<string | T> {
+		if (ref !== undefined && ref !== "HEAD") {
+			return ref;
+		}
+
+		return (await this.publishBranchExists())
+			? (this.publishBranch as string)
+			: ref;
+	}
+
+	/**
+	 * Name of the branch writes go to: the publish branch, or the default
+	 * branch when no publish branch is set. Throws
+	 * {@link PublishBranchMissingError} when the publish branch does not
+	 * exist; the plugin never creates it.
+	 */
+	async getWriteBranch(): Promise<string> {
+		if (!this.publishBranch) {
+			return this.getDefaultBranch();
+		}
+
+		if (!(await this.publishBranchExists())) {
+			throw new PublishBranchMissingError(this.publishBranch);
+		}
+
+		return this.publishBranch;
+	}
+
+	/**
+	 * The publish branch, for passing as an explicit `branch`/`ref`. Throws
+	 * like {@link getWriteBranch} when it is missing. Undefined when none is
+	 * set, so requests stay exactly as they were and the API uses the
+	 * default branch.
+	 */
+	async getPublishBranch(): Promise<string | undefined> {
+		return this.publishBranch ? this.getWriteBranch() : undefined;
+	}
+
+	/**
+	 * Whether the publish branch exists and, when it does not, which branch
+	 * reads fall back to. Undefined when no publish branch is set. For
+	 * screens that show what is in the repository, so they can say they are
+	 * showing the default branch instead of presenting it as the publish
+	 * branch.
+	 */
+	async getPublishBranchStatus(): Promise<PublishBranchStatus | undefined> {
+		if (!this.publishBranch) {
+			return undefined;
+		}
+
+		if (await this.publishBranchExists()) {
+			return { branch: this.publishBranch, exists: true };
+		}
+
+		return {
+			branch: this.publishBranch,
+			exists: false,
+			defaultBranch: await this.getDefaultBranch(),
+		};
+	}
+
 	/** Get filetree with path and sha of each file from repository */
 	async getContent(
 		branch: string,
@@ -215,7 +324,7 @@ export class RepositoryConnection {
 				`GET /repos/{owner}/{repo}/git/trees/{tree_sha}`,
 				{
 					...this.getBasePayload(),
-					tree_sha: branch,
+					tree_sha: await this.resolveReadRef(branch),
 					recursive: "true",
 					// invalidate cache
 					headers: {
@@ -248,7 +357,7 @@ export class RepositoryConnection {
 				{
 					...this.getBasePayload(),
 					path,
-					ref: branch,
+					ref: await this.resolveReadRef(branch),
 					headers: {
 						"If-None-Match": "",
 					},
@@ -296,6 +405,7 @@ export class RepositoryConnection {
 		{ branch, sha }: { branch?: string; sha?: string },
 	) {
 		try {
+			branch ??= await this.getPublishBranch();
 			sha ??= await this.getFile(path, branch).then((file) => file?.sha);
 
 			if (!sha) {
@@ -326,6 +436,10 @@ export class RepositoryConnection {
 			return result;
 		} catch (error) {
 			throwIfLimitError(error);
+
+			if (error instanceof PublishBranchMissingError) {
+				throw error;
+			}
 			logger.error(error);
 
 			return false;
@@ -349,13 +463,17 @@ export class RepositoryConnection {
 		}
 	}
 
-	async getLatestCommit(): Promise<
-		{ sha: string; commit: { tree: { sha: string } } } | undefined
-	> {
+	/** Latest commit on `ref`; `HEAD` means the garden's branch (see {@link resolveReadRef}). */
+	async getLatestCommit(
+		ref = "HEAD",
+	): Promise<{ sha: string; commit: { tree: { sha: string } } } | undefined> {
 		try {
 			const latestCommit = await this.octokit.request(
-				`GET /repos/{owner}/{repo}/commits/HEAD?cacheBust=${Date.now()}`,
-				this.getBasePayload(),
+				`GET /repos/{owner}/{repo}/commits/{ref}?cacheBust=${Date.now()}`,
+				{
+					...this.getBasePayload(),
+					ref: await this.resolveReadRef(ref),
+				},
 			);
 
 			if (!latestCommit || !latestCommit.data) {
@@ -369,28 +487,32 @@ export class RepositoryConnection {
 	}
 
 	async updateFile({ path, sha, content, branch, message }: IPutPayload) {
-		const payload = {
-			...this.getBasePayload(),
-			path,
-			message: message ?? `Update file ${path}`,
-			content,
-			sha,
-			branch,
-		};
-
 		try {
+			const payload = {
+				...this.getBasePayload(),
+				path,
+				message: message ?? `Update file ${path}`,
+				content,
+				sha,
+				branch: branch ?? (await this.getPublishBranch()),
+			};
+
 			return await this.octokit.request(
 				"PUT /repos/{owner}/{repo}/contents/{path}",
 				payload,
 			);
 		} catch (error) {
 			throwIfLimitError(error);
+
+			if (error instanceof PublishBranchMissingError) {
+				throw error;
+			}
 			logger.error(error);
 		}
 	}
 
 	/**
-	 * Delete the given full repo paths from the default branch. Like
+	 * Delete the given full repo paths from the write branch. Like
 	 * {@link updateFiles}, large deletions are split into consecutive commits
 	 * of at most {@link MAX_TREE_ENTRIES_PER_COMMIT} entries so GitHub's
 	 * create-tree endpoint does not time out, and the branch is advanced after
@@ -404,23 +526,21 @@ export class RepositoryConnection {
 			return;
 		}
 
-		const latestCommit = await this.getLatestCommit();
+		// Resolve (and check) the branch once, then build on that branch's
+		// tip by name: re-resolving HEAD would repeat the existence check and
+		// could fall back to the default branch if the publish branch
+		// disappeared in between.
+		const branch = await this.getWriteBranch();
+		const latestCommit = await this.getLatestCommit(branch);
 
 		if (!latestCommit) {
 			throw new Error("Could not get latest commit");
 		}
 
-		const repoData = await this.octokit.request(
-			"GET /repos/{owner}/{repo}",
-			{
-				...this.getBasePayload(),
-			},
-		);
-
 		const state: ICommitChainState = {
 			parentCommitSha: latestCommit.sha,
 			baseTreeSha: latestCommit.commit.tree.sha,
-			defaultBranch: repoData.data.default_branch,
+			branch,
 		};
 
 		const chunks = chunk(repoPaths, MAX_TREE_ENTRIES_PER_COMMIT);
@@ -463,8 +583,8 @@ export class RepositoryConnection {
 
 	/**
 	 * Create a tree on top of `state.baseTreeSha` with the given entries,
-	 * commit it on top of `state.parentCommitSha`, advance the default branch
-	 * to it, and update `state` so the next call chains onto this commit.
+	 * commit it on top of `state.parentCommitSha`, advance `state.branch` to
+	 * it, and update `state` so the next call chains onto this commit.
 	 */
 	private async commitTreeEntries(
 		tree: ITreeEntry[],
@@ -494,7 +614,7 @@ export class RepositoryConnection {
 			"PATCH /repos/{owner}/{repo}/git/refs/heads/{branch}",
 			{
 				...this.getBasePayload(),
-				branch: state.defaultBranch,
+				branch: state.branch,
 				sha: newCommit.data.sha,
 			},
 		);
@@ -514,20 +634,18 @@ export class RepositoryConnection {
 		remoteImageHashes: Record<string, string> = {},
 		onProgress?: PublishProgressCallback,
 	): Promise<string[]> {
-		const latestCommit = await this.getLatestCommit();
+		// Resolve (and check) the branch once, then build on that branch's
+		// tip by name: re-resolving HEAD would repeat the existence check and
+		// could fall back to the default branch if the publish branch
+		// disappeared in between.
+		const branch = await this.getWriteBranch();
+		const latestCommit = await this.getLatestCommit(branch);
 
 		if (!latestCommit) {
 			logger.error("Could not get latest commit");
 
 			return files.map((file) => file.getPath());
 		}
-
-		const repoDataPromise = this.octokit.request(
-			"GET /repos/{owner}/{repo}",
-			{
-				...this.getBasePayload(),
-			},
-		);
 
 		const normalizePath = (path: string) =>
 			path.startsWith("/") ? path.slice(1) : path;
@@ -645,7 +763,7 @@ export class RepositoryConnection {
 		const state: ICommitChainState = {
 			parentCommitSha: latestCommit.sha,
 			baseTreeSha: latestCommit.commit.tree.sha,
-			defaultBranch: (await repoDataPromise).data.default_branch,
+			branch,
 		};
 
 		const failedPaths: string[] = [];
@@ -696,7 +814,7 @@ export class RepositoryConnection {
 
 	/**
 	 * Commit a set of raw file additions/updates and deletions as one atomic
-	 * commit on the default branch (blobs → tree → commit → ref, the same
+	 * commit on the write branch (blobs → tree → commit → ref, the same
 	 * flow as {@link updateFiles}). Used by the garden plugin installer so an
 	 * install, update, or uninstall is always a single commit. Paths are full
 	 * repo paths; addition content is base64. Throws on failure — callers
@@ -715,19 +833,51 @@ export class RepositoryConnection {
 			return;
 		}
 
-		const latestCommit = await this.getLatestCommit();
+		// Resolve (and check) the branch once, then build on that branch's
+		// tip by name: re-resolving HEAD would repeat the existence check and
+		// could fall back to the default branch if the publish branch
+		// disappeared in between.
+		const branch = await this.getWriteBranch();
+		const latestCommit = await this.getLatestCommit(branch);
 
 		if (!latestCommit) {
 			throw new Error("Could not get latest commit");
 		}
 
-		const repoDataPromise = this.octokit.request(
-			"GET /repos/{owner}/{repo}",
+		const commitSha = await this.createCommit({
+			additions,
+			deletions,
+			message,
+			parent: latestCommit,
+		});
+
+		await this.octokit.request(
+			"PATCH /repos/{owner}/{repo}/git/refs/heads/{branch}",
 			{
 				...this.getBasePayload(),
+				branch,
+				sha: commitSha,
 			},
 		);
+	}
 
+	/**
+	 * Create one commit on top of `parent` holding the given additions and
+	 * deletions (blobs → tree → commit) without moving any ref, and return
+	 * its sha. Until a ref points at it the commit is invisible, so a failure
+	 * part way leaves the repository untouched. Throws on failure.
+	 */
+	async createCommit({
+		additions = [],
+		deletions = [],
+		message,
+		parent,
+	}: {
+		additions?: { path: string; content: string }[];
+		deletions?: string[];
+		message: string;
+		parent: { sha: string; commit: { tree: { sha: string } } };
+	}): Promise<string> {
 		const additionEntries = await Promise.all(
 			additions.map(async (file) => {
 				const blob = await this.octokit.request(
@@ -759,7 +909,7 @@ export class RepositoryConnection {
 			"POST /repos/{owner}/{repo}/git/trees",
 			{
 				...this.getBasePayload(),
-				base_tree: latestCommit.commit.tree.sha,
+				base_tree: parent.commit.tree.sha,
 				tree: [...additionEntries, ...deletionEntries],
 			},
 		);
@@ -770,20 +920,11 @@ export class RepositoryConnection {
 				...this.getBasePayload(),
 				message,
 				tree: newTree.data.sha,
-				parents: [latestCommit.sha],
+				parents: [parent.sha],
 			},
 		);
 
-		const defaultBranch = (await repoDataPromise).data.default_branch;
-
-		await this.octokit.request(
-			"PATCH /repos/{owner}/{repo}/git/refs/heads/{branch}",
-			{
-				...this.getBasePayload(),
-				branch: defaultBranch,
-				sha: newCommit.data.sha,
-			},
-		);
+		return newCommit.data.sha;
 	}
 
 	async getRepositoryInfo() {
@@ -802,6 +943,18 @@ export class RepositoryConnection {
 			});
 
 		return repoInfo?.data;
+	}
+
+	/** Name of the repository's default branch. Throws on failure. */
+	async getDefaultBranch(): Promise<string> {
+		const repoData = await this.octokit.request(
+			"GET /repos/{owner}/{repo}",
+			{
+				...this.getBasePayload(),
+			},
+		);
+
+		return repoData.data.default_branch;
 	}
 
 	async createBranch(branchName: string, sha: string) {

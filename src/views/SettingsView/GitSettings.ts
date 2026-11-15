@@ -1,46 +1,37 @@
 import { Setting, TextComponent, debounce, getIcon } from "obsidian";
 import SettingView from "./SettingView";
+import { Octokit } from "@octokit/core";
 import { PublishPlatform } from "src/models/PublishPlatform";
-import PublishPlatformConnectionFactory from "src/repositoryConnection/PublishPlatformConnectionFactory";
-import type { IRepositoryConnection } from "src/repositoryConnection/RepositoryConnection";
 
-export class GitSettings {
+export class GithubSettings {
 	settings: SettingView;
-	connectionStatus: "loading" | "connected" | "error";
+	connectionStatus: "idle" | "loading" | "connected" | "error";
 	connectionStatusMessage: string = "";
 	private settingsRootElement: HTMLElement;
 	connectionStatusElement: HTMLElement;
-	private platform: PublishPlatform;
-	private connectionCheckId = 0;
-	private headerLabelElement!: HTMLSpanElement;
-	private headerIconElement!: HTMLSpanElement;
-	private forgejoApiSetting?: Setting;
-	private forgejoApiInput?: TextComponent;
+	/** The repository's default branch, once the connection check has fetched it. */
+	private defaultBranch?: string;
+	private publishBranchInput?: TextComponent;
 
-	constructor(
-		settings: SettingView,
-		settingsRootElement: HTMLElement,
-		platform = settings.settings.publishPlatform,
-	) {
+	constructor(settings: SettingView, settingsRootElement: HTMLElement) {
 		this.settings = settings;
-		this.platform = platform;
 		this.settingsRootElement = settingsRootElement;
 		this.settingsRootElement.id = "github-settings";
 		this.settingsRootElement.classList.add("settings-tab-content");
 		this.connectionStatus = "loading";
 
-		this.connectionStatusElement = this.settingsRootElement.createEl(
-			"span",
-			{ cls: "connection-status" },
-		);
-		this.updateConnectionStatusIndicator();
 		this.initializeHeader();
-		this.initializeGitHubRepoSetting();
-		this.initializeGitHubUserNameSetting();
-		this.initializeGitHubTokenSetting();
-		this.initializeForgejoApiUrlSetting();
 
-		this.updatePlatformElements();
+		// Announced when it changes, outside the heading so the heading's
+		// name stays stable.
+		this.connectionStatusElement = this.settingsRootElement.createDiv({
+			cls: "connection-status",
+			attr: { role: "status", "aria-live": "polite" },
+		});
+		this.initializeGitHubUserNameSetting();
+		this.initializeGitHubRepoSetting();
+		this.initializeGitHubTokenSetting();
+		this.initializeAdvancedSettings();
 		// Rendered last with prepend() so the nudge sits above the header.
 		this.initializeForestryUpgradeNotice();
 	}
@@ -87,16 +78,16 @@ export class GitSettings {
 
 		notice.createEl("p", {
 			cls: "dg-forestry-upgrade-text",
-			text: "Forestry.md hosts your digital garden for you. No GitHub account, personal access tokens, or repository config required. Connect once with a Garden Key and publish straight from Obsidian. There's a free tier to get started.",
+			text: "Forestry.md hosts your garden for you, so you don't need a GitHub account, token or repository. Connect once with a Garden Key and publish from Obsidian. There's a free plan.",
 		});
 
 		const actions = notice.createEl("div", {
 			cls: "dg-forestry-upgrade-actions",
 		});
 
+		// A plain button: the accent belongs to this track's own next step.
 		const switchButton = actions.createEl("button", {
 			text: "Switch to Forestry.md",
-			cls: "mod-cta",
 		});
 
 		switchButton.addEventListener("click", async () => {
@@ -106,7 +97,7 @@ export class GitSettings {
 		});
 
 		actions.createEl("a", {
-			text: "Learn more",
+			text: "Learn about Forestry.md",
 			cls: "dg-forestry-upgrade-link",
 			href: "https://forestry.md",
 			attr: { target: "_blank", rel: "noopener" },
@@ -116,67 +107,30 @@ export class GitSettings {
 	};
 
 	initializeHeader = () => {
+		new Setting(this.settingsRootElement)
+			.setName("GitHub connection")
+			.setHeading();
+
+		// Runs after the status element exists (debounced).
 		this.checkConnectionAndSaveSettings();
-
-		const githubSettingsHeader = createEl("h3");
-		this.headerIconElement = githubSettingsHeader.createSpan();
-		this.headerLabelElement = githubSettingsHeader.createSpan();
-		githubSettingsHeader.append(this.connectionStatusElement);
-
-		this.settingsRootElement.prepend(githubSettingsHeader);
 	};
 
-	setPlatform(platform: PublishPlatform): void {
-		if (platform === this.platform) return;
-		this.platform = platform;
-		this.connectionCheckId++;
-		this.connectionStatus = "loading";
-		this.connectionStatusMessage = "";
-		this.updatePlatformElements();
-		this.updateConnectionStatusIndicator();
-		this.debouncedUpdateConnectionStatus();
-	}
-
-	private updatePlatformElements(): void {
-		const isForgejo = this.platform === PublishPlatform.Forgejo;
-
-		this.headerLabelElement.setText(
-			isForgejo
-				? "Forgejo Authentication (required)"
-				: "GitHub Authentication (required)",
-		);
-		this.headerIconElement.empty();
-
-		this.headerIconElement.append(
-			this.settings.getIcon(isForgejo ? "git-fork" : "github"),
-		);
-		this.forgejoApiInput?.setDisabled(!isForgejo);
-
-		this.forgejoApiSetting?.settingEl.toggleClass(
-			"is-disabled",
-			!isForgejo,
-		);
-	}
-
 	checkConnectionAndSaveSettings = async () => {
-		// Invalidate any request that is still using the previous field values.
-		this.connectionCheckId++;
-		await this.settings.saveSettings();
+		this.settings.saveSettings();
 		this.debouncedUpdateConnectionStatus();
 	};
 
 	updateConnectionStatus = async () => {
-		const checkId = ++this.connectionCheckId;
-		const githubToken = (this.settings.settings.gitToken ?? "").trim();
-
-		const githubUserName = (
-			this.settings.settings.gitUsername ?? ""
-		).trim();
-		const githubRepo = (this.settings.settings.gitRepo ?? "").trim();
+		const { githubToken, githubUserName, githubRepo } =
+			this.settings.settings;
 
 		if (!githubToken || !githubUserName || !githubRepo) {
-			this.setConnectionError("Please fill in all required fields");
+			this.connectionStatus = "idle";
+
+			this.connectionStatusMessage =
+				"Fill in your GitHub username, repository and access token to connect.";
 			this.updateConnectionStatusIndicator();
+			this.settings.onConnectionChanged(false);
 
 			return;
 		}
@@ -186,62 +140,66 @@ export class GitSettings {
 		this.connectionStatusMessage = "";
 		this.updateConnectionStatusIndicator();
 
-		const baseUrl = this.settings.settings.forgejoApiUrl
-			?.trim()
-			.replace(/\/+$/, "");
-
-		if (this.platform === PublishPlatform.Forgejo && !baseUrl) {
-			this.setConnectionError("Please enter the Forgejo API URL");
-			this.updateConnectionStatusIndicator();
-
-			return;
-		}
+		const octokit = new Octokit({ auth: githubToken });
 
 		try {
-			const connection =
-				PublishPlatformConnectionFactory.createPublishPlatformConnection(
-					{
-						...this.settings.settings,
-						publishPlatform: this.platform,
-					},
-				);
-			const repository = await connection.getRepositoryInfo();
-
-			if (checkId !== this.connectionCheckId) return;
-
-			if (!repository)
-				throw new Error("Repository information unavailable");
-
-			const hasWriteAccess = this.checkWritePermissions(
-				repository.permissions,
+			const repoResponse = await octokit.request(
+				"GET /repos/{owner}/{repo}",
+				{ owner: githubUserName, repo: githubRepo },
 			);
 
-			if (hasWriteAccess) {
-				this.setConnectionSuccess("Connected with full access");
-			} else if (repository.default_branch) {
-				const contentAccessible = await this.validateContentAccess(
-					connection,
-					repository.default_branch,
+			const defaultBranch = repoResponse.data.default_branch;
+
+			// A publish branch typed before the default branch was known is
+			// stored as-is; once known, store the default branch as unset like
+			// the field's onChange does, so it keeps following the repository.
+			if (this.settings.settings.publishBranch === defaultBranch) {
+				this.settings.settings.publishBranch = undefined;
+				await this.settings.saveSettings();
+			}
+
+			this.showDefaultBranch(defaultBranch);
+
+			const hasWriteAccess = this.checkWritePermissions(
+				repoResponse.data.permissions,
+			);
+
+			const { publishBranch } = this.settings.settings;
+
+			if (
+				publishBranch &&
+				!(await this.branchExists(
+					octokit,
+					githubUserName,
+					githubRepo,
+					publishBranch,
+				))
+			) {
+				this.setConnectionError(
+					`Publish branch "${publishBranch}" not found. Create it on GitHub or change the publish branch.`,
 				);
-
-				if (checkId !== this.connectionCheckId) return;
-
-				if (contentAccessible) this.setConnectionSuccess("Connected");
-				else {
-					this.setConnectionError(
-						"Token lacks content permissions. For fine-grained PATs, ensure 'Contents' has read and write access.",
-					);
-				}
+			} else if (hasWriteAccess) {
+				this.setConnectionSuccess("Connected with full access");
 			} else {
-				this.setConnectionError("Repository has no default branch");
+				await this.validateContentAccess(
+					octokit,
+					githubUserName,
+					githubRepo,
+					repoResponse.data.default_branch,
+				);
 			}
 		} catch (error: unknown) {
-			if (checkId !== this.connectionCheckId) return;
 			this.handleConnectionError(error, githubUserName, githubRepo);
 		}
 
 		this.updateConnectionStatusIndicator();
+		// Read through a method: TS narrows the field to "loading" above.
+		this.settings.onConnectionChanged(this.isConnected());
 	};
+
+	private isConnected(): boolean {
+		return this.connectionStatus === "connected";
+	}
 
 	private checkWritePermissions(
 		permissions: { admin?: boolean; push?: boolean } | undefined,
@@ -249,16 +207,47 @@ export class GitSettings {
 		return !!(permissions && (permissions.admin || permissions.push));
 	}
 
-	private async validateContentAccess(
-		connection: IRepositoryConnection,
+	/** Used to flag a missing publish branch here, before a publish fails on it. */
+	private async branchExists(
+		octokit: Octokit,
+		owner: string,
+		repo: string,
 		branch: string,
 	): Promise<boolean> {
 		try {
-			await connection.getContent(branch);
+			await octokit.request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+				owner,
+				repo,
+				ref: `heads/${branch}`,
+			});
 
 			return true;
+		} catch (error) {
+			if ((error as { status?: unknown }).status === 404) {
+				return false;
+			}
+
+			throw error;
+		}
+	}
+
+	private async validateContentAccess(
+		octokit: Octokit,
+		owner: string,
+		repo: string,
+		branch: string,
+	): Promise<void> {
+		try {
+			await octokit.request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+				owner,
+				repo,
+				ref: `heads/${branch}`,
+			});
+			this.setConnectionSuccess("Connected");
 		} catch {
-			return false;
+			this.setConnectionError(
+				"The token can't read the repository's contents. Give it read and write access to Contents.",
+			);
 		}
 	}
 
@@ -268,7 +257,9 @@ export class GitSettings {
 		repo: string,
 	): void {
 		if (!(error instanceof Error) || !("status" in error)) {
-			this.setConnectionError("Connection failed. Check your settings.");
+			this.setConnectionError(
+				"Couldn't reach GitHub. Check your internet connection and the settings below.",
+			);
 
 			return;
 		}
@@ -276,13 +267,14 @@ export class GitSettings {
 		const status = (error as { status: number }).status;
 
 		const errorMessages: Record<number, string> = {
-			401: "Invalid token. Please check your Git token.",
-			403: "Access forbidden. Token may lack required permissions or rate limit exceeded.",
-			404: `Repository '${userName}/${repo}' not found. Check username and repo name, or ensure token has repository access.`,
+			401: "GitHub didn't accept the access token. It may have expired; create a new one.",
+			403: "GitHub refused access. The token may lack permissions, or GitHub's rate limit was hit; wait a minute and try again.",
+			404: `Couldn't find ${userName}/${repo}. Check the username and repository, and that the token can access that repository.`,
 		};
 
 		this.setConnectionError(
-			errorMessages[status] || `Connection failed (${status})`,
+			errorMessages[status] ||
+				`Couldn't connect to GitHub (error ${status}).`,
 		);
 	}
 
@@ -310,9 +302,13 @@ export class GitSettings {
 		let statusText: string;
 		let statusClass: string;
 
-		if (this.connectionStatus === "loading") {
+		if (this.connectionStatus === "idle") {
+			iconName = "plug";
+			statusText = this.connectionStatusMessage;
+			statusClass = "connection-status-idle";
+		} else if (this.connectionStatus === "loading") {
 			iconName = "loader";
-			statusText = "Checking connection...";
+			statusText = "Checking the connection…";
 			statusClass = "connection-status-loading";
 		} else if (this.connectionStatus === "connected") {
 			iconName = "check";
@@ -320,7 +316,9 @@ export class GitSettings {
 			statusClass = "connection-status-connected";
 		} else {
 			iconName = "x";
-			statusText = this.connectionStatusMessage || "Connection error";
+
+			statusText =
+				this.connectionStatusMessage || "Couldn't connect to GitHub.";
 			statusClass = "connection-status-error";
 		}
 
@@ -344,14 +342,14 @@ export class GitSettings {
 
 	private initializeGitHubRepoSetting() {
 		new Setting(this.settingsRootElement)
-			.setName("Git repo name")
-			.setDesc("The name of the Git repository")
+			.setName("Repository")
+			.setDesc("The name of your garden's repository on GitHub.")
 			.addText((text) =>
 				text
 					.setPlaceholder("mydigitalgarden")
-					.setValue(this.settings.settings.gitRepo ?? "")
+					.setValue(this.settings.settings.githubRepo)
 					.onChange(async (value) => {
-						this.settings.settings.gitRepo = value;
+						this.settings.settings.githubRepo = value;
 						await this.checkConnectionAndSaveSettings();
 					}),
 			);
@@ -359,14 +357,14 @@ export class GitSettings {
 
 	private initializeGitHubUserNameSetting() {
 		new Setting(this.settingsRootElement)
-			.setName("Git Username")
-			.setDesc("Your Git Username")
+			.setName("GitHub username")
+			.setDesc("The account or organization that owns the repository.")
 			.addText((text) =>
 				text
 					.setPlaceholder("myusername")
-					.setValue(this.settings.settings.gitUsername ?? "")
+					.setValue(this.settings.settings.githubUserName)
 					.onChange(async (value) => {
-						this.settings.settings.gitUsername = value;
+						this.settings.settings.githubUserName = value;
 						await this.checkConnectionAndSaveSettings();
 					}),
 			);
@@ -375,46 +373,129 @@ export class GitSettings {
 	private initializeGitHubTokenSetting() {
 		const desc = document.createDocumentFragment();
 
-		desc.createEl("span", undefined, (span) => {
-			span.innerText =
-				"A Git token with contents permissions. You can see how to generate it ";
+		desc.appendText(
+			"A fine-grained token with read and write access to Contents and Pull requests. ",
+		);
 
-			span.createEl("a", undefined, (link) => {
-				link.href =
-					"https://docs.forestry.md/advanced/fine-grained-access-token/";
-				link.innerText = "here!";
-			});
+		desc.createEl("a", {
+			text: "How to create a token",
+			href: "https://docs.forestry.md/advanced/fine-grained-access-token/",
 		});
 
+		let tokenInput: TextComponent | null = null;
+
 		new Setting(this.settingsRootElement)
-			.setName("Git token")
+			.setName("Access token")
 			.setDesc(desc)
+			.addText((text) => {
+				tokenInput = text;
+				// Hidden like a password, so it isn't exposed when sharing a screen.
+				text.inputEl.type = "password";
+				text.inputEl.autocomplete = "off";
+				text.inputEl.setAttribute("aria-label", "Access token");
+
+				text.setValue(this.settings.settings.githubToken).onChange(
+					async (value) => {
+						this.settings.settings.githubToken = value;
+						await this.checkConnectionAndSaveSettings();
+					},
+				);
+			})
+			.addExtraButton((button) => {
+				button.setIcon("eye").setTooltip("Show token");
+
+				button.onClick(() => {
+					const input = tokenInput?.inputEl;
+
+					if (!input) return;
+
+					const hidden = input.type === "password";
+					input.type = hidden ? "text" : "password";
+
+					button
+						.setIcon(hidden ? "eye-off" : "eye")
+						.setTooltip(hidden ? "Hide token" : "Show token");
+				});
+			});
+	}
+
+	/**
+	 * Collapsed by default so most users never see these. Opens on its own
+	 * once either is set, so a non-default value is never hidden.
+	 */
+	private initializeAdvancedSettings() {
+		const { contentBaseDir, publishBranch } = this.settings.settings;
+
+		const details = this.settingsRootElement.createEl("details", {
+			cls: "dg-advanced-settings",
+		});
+		details.open = !!(contentBaseDir || publishBranch);
+		details.createEl("summary", { text: "Advanced" });
+
+		this.initializeContentBaseDirSetting(details);
+		this.initializePublishBranchSetting(details);
+	}
+
+	private initializeContentBaseDirSetting(containerEl: HTMLElement) {
+		new Setting(containerEl)
+			.setName("Content base directory")
+			.setDesc(
+				"Subfolder of the repository that holds the garden template, e.g. Web. Leave empty if it is at the root.",
+			)
 			.addText((text) =>
 				text
-					.setPlaceholder("Secret Token")
-					.setValue(this.settings.settings.gitToken ?? "")
+					.setPlaceholder("Web")
+					.setValue(this.settings.settings.contentBaseDir ?? "")
 					.onChange(async (value) => {
-						this.settings.settings.gitToken = value;
+						this.settings.settings.contentBaseDir = value;
 						await this.checkConnectionAndSaveSettings();
 					}),
 			);
 	}
 
-	private initializeForgejoApiUrlSetting() {
-		this.forgejoApiSetting = new Setting(this.settingsRootElement)
-			.setName("Forgejo API URL")
+	/**
+	 * Show the default branch in the publish branch field while no other
+	 * branch is set, so the field names the branch actually used.
+	 */
+	private showDefaultBranch(defaultBranch: string) {
+		this.defaultBranch = defaultBranch;
+		const input = this.publishBranchInput;
+
+		if (
+			input &&
+			!this.settings.settings.publishBranch &&
+			document.activeElement !== input.inputEl
+		) {
+			input.setValue(defaultBranch);
+		}
+	}
+
+	private initializePublishBranchSetting(containerEl: HTMLElement) {
+		new Setting(containerEl)
+			.setName("Publish branch")
 			.setDesc(
-				"Full REST API root, typically https://git.example.com/api/v1.",
+				"Publish to another branch to review changes before they go live. Nothing goes live until you merge it into the default branch yourself, and the branch must already exist.",
 			)
 			.addText((text) => {
-				this.forgejoApiInput = text;
+				this.publishBranchInput = text;
+				text.setPlaceholder("main");
 
-				text.setPlaceholder("https://git.example.com/api/v1")
-					.setValue(this.settings.settings.forgejoApiUrl ?? "")
-					.onChange(async (value) => {
-						this.settings.settings.forgejoApiUrl = value;
-						await this.checkConnectionAndSaveSettings();
-					});
+				text.setValue(
+					this.settings.settings.publishBranch ??
+						this.defaultBranch ??
+						"",
+				).onChange(async (value) => {
+					const branch = value.trim();
+
+					// The default branch is stored as unset, so it keeps
+					// following the repository if its default changes.
+					this.settings.settings.publishBranch =
+						branch && branch !== this.defaultBranch
+							? branch
+							: undefined;
+					// Re-runs the connection check, which flags a missing branch.
+					await this.checkConnectionAndSaveSettings();
+				});
 			});
 	}
 }

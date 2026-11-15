@@ -4,6 +4,7 @@ import {
 	Plugin,
 	Workspace,
 	addIcon,
+	setIcon,
 	TFile,
 	Modal,
 	App,
@@ -23,12 +24,14 @@ import { PublishPlatform } from "src/models/PublishPlatform";
 import { hasUpdates } from "./src/repositoryConnection/TemplateManager";
 import { LimitReachedError } from "src/forestry/LimitReachedError";
 import { notifyLimitReached } from "src/forestry/limitNotice";
+import { PublishBranchMissingError } from "src/repositoryConnection/PublishBranchMissingError";
+import { notifyPublishBranchMissing } from "src/repositoryConnection/publishBranchNotice";
 import { LocalExporter } from "./src/localExport/LocalExporter";
-import { NavigationOrderModal } from "src/views/NavigationOrder/NavigationOrderModal";
-import { RepositoryConnection } from "src/repositoryConnection/RepositoryConnection";
-import PublishPlatformConnectionFactory from "src/repositoryConnection/PublishPlatformConnectionFactory";
 import { PublicationCenterView } from "src/views/PublicationCenterView/PublicationCenterView";
 import { VIEW_TYPE } from "src/views/PublicationCenterView/constants";
+import { pullFromSite } from "src/views/PublicationCenterView/site/siteSync";
+import type { CenterTarget } from "src/views/PublicationCenterView/site/target";
+import { siteStatus } from "src/forestry/buildStatus";
 import { WorkspaceLeaf } from "obsidian";
 import ForestryApi from "src/forestry/ForestryApi";
 import {
@@ -36,11 +39,9 @@ import {
 	getDebugLog,
 	setDebugLogContext,
 } from "src/utils/debugLog";
-import {
-	SiteUpdateTracker,
-	type SiteUpdatePhase,
-} from "src/forestry/SiteUpdateTracker";
-import { ForestryApiError } from "src/forestry/ForestryApi";
+import { SiteUpdateTracker } from "src/forestry/SiteUpdateTracker";
+import { connectWithCode } from "src/forestry/connectWithCode";
+import { confirmConnect } from "src/views/ConnectConfirmModal";
 import { findHomePageFiles } from "src/publishFile/homePage";
 import { HomePagePickerModal } from "src/views/HomePage/HomePagePickerModal";
 import { promptForHomePage } from "src/views/HomePage/HomePagePromptModal";
@@ -230,6 +231,7 @@ export default class DigitalGarden extends Plugin {
 		this.registerDeepLinks();
 
 		this.refreshForestryPageInfo();
+		this.pullSiteSettings();
 		this.checkForTemplateUpdates();
 		this.registerDevAutoExport();
 	}
@@ -330,31 +332,47 @@ export default class DigitalGarden extends Plugin {
 
 		this.siteUpdateTracker.onChooseHomePage = () =>
 			this.openHomePagePicker();
+
+		this.siteUpdateTracker.siteUrl = () =>
+			this.settings.forestrySettings.baseUrl || null;
+
+		this.siteUpdateTracker.onOpenPublishes = () =>
+			void this.openPublishes();
 		this.siteTrackerApiKey = apiKey;
 
 		const statusBarItem = this.addStatusBarItem();
-		statusBarItem.addClass("dg-site-status");
-
-		statusBarItem.setAttribute(
-			"aria-label",
-			"Forestry site — click for publish status",
-		);
+		statusBarItem.addClass("dg-site-status", "mod-clickable");
+		statusBarItem.setAttribute("role", "button");
+		statusBarItem.setAttribute("tabindex", "0");
 		statusBarItem.setAttribute("data-tooltip-position", "top");
 
-		statusBarItem.onClickEvent(() => {
-			this.activatePublicationCenter();
-		});
+		const iconEl = statusBarItem.createSpan({ cls: "dg-site-status-icon" });
+		setIcon(iconEl, "sprout");
+		const textEl = statusBarItem.createSpan();
 
-		const phaseLabels: Record<SiteUpdatePhase, string> = {
-			idle: "",
-			queued: " Queued…",
-			updating: " Publishing…",
-			live: " Live",
-			failed: " Publish failed",
-		};
+		const open = () => void this.openPublishes();
+		statusBarItem.onClickEvent(open);
+
+		statusBarItem.addEventListener("keydown", (e) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				open();
+			}
+		});
 
 		this.siteStatusUnsubscribe = this.siteUpdateTracker.store.subscribe(
 			(state) => {
+				// Quiet when idle; otherwise the dashboard header's words.
+				const status =
+					state.phase === "idle" ? null : siteStatus(state.builds);
+
+				const label =
+					state.phase === "queued"
+						? "Queued"
+						: state.phase === "updating"
+						? "Building"
+						: status?.label ?? "";
+
 				statusBarItem.toggleClass(
 					"dg-site-status-updating",
 					state.phase === "queued" || state.phase === "updating",
@@ -362,12 +380,55 @@ export default class DigitalGarden extends Plugin {
 
 				statusBarItem.toggleClass(
 					"dg-site-status-failed",
-					state.phase === "failed",
+					status?.tone === "destructive",
 				);
-				statusBarItem.setText(`🌱${phaseLabels[state.phase]}`);
+
+				statusBarItem.toggleClass(
+					"dg-site-status-warning",
+					status?.tone === "warning",
+				);
+				textEl.setText(label);
+
+				statusBarItem.setAttribute(
+					"aria-label",
+					`Forestry.md site${
+						label ? `: ${label}` : ""
+					}. Open publishes in the Publication Center.`,
+				);
 			},
 		);
 		this.siteStatusBarItem = statusBarItem;
+	}
+
+	/**
+	 * The site is the source of truth for its settings, which can also be
+	 * changed from another device, the dashboard or GitHub. Pull them in on
+	 * startup. Fire-and-forget; failures leave the local values untouched.
+	 */
+	private async pullSiteSettings() {
+		const connected =
+			this.settings.publishPlatform === PublishPlatform.ForestryMd
+				? !!this.settings.forestrySettings.apiKey
+				: !!(
+						this.settings.githubRepo &&
+						this.settings.githubUserName &&
+						this.settings.githubToken
+				  );
+
+		if (!connected) return;
+
+		try {
+			const siteManager = new DigitalGardenSiteManager(
+				this.app.metadataCache,
+				this.settings,
+			);
+
+			if (await pullFromSite(siteManager, this.settings)) {
+				await this.saveSettings();
+			}
+		} catch (e) {
+			Logger.warn("Couldn't read site settings on startup", e);
+		}
 	}
 
 	private async checkForTemplateUpdates() {
@@ -472,7 +533,12 @@ export default class DigitalGarden extends Plugin {
 			id: "install-garden-plugin",
 			name: "Install garden plugin from URL",
 			callback: async () => {
-				const modal = new InstallPluginModal(this.app, this.settings);
+				const modal = new InstallPluginModal(
+					this.app,
+					this.settings,
+					() => this.saveSettings(),
+					() => this.siteUpdateTracker?.notifyPublished(),
+				);
 				await modal.open();
 			},
 		});
@@ -535,6 +601,19 @@ export default class DigitalGarden extends Plugin {
 						metadataCache,
 						this.settings,
 					);
+
+					// Stop before compiling every note: the publish would
+					// fail on the missing branch anyway. The catch below
+					// cleans up and shows the notice.
+					const branchStatus = await (
+						await siteManager.getUserGardenConnection()
+					).getPublishBranchStatus();
+
+					if (branchStatus && !branchStatus.exists) {
+						throw new PublishBranchMissingError(
+							branchStatus.branch,
+						);
+					}
 
 					const publishStatusManager = new PublishStatusManager(
 						siteManager,
@@ -638,6 +717,12 @@ export default class DigitalGarden extends Plugin {
 
 						return;
 					}
+
+					if (e instanceof PublishBranchMissingError) {
+						notifyPublishBranchMissing(e);
+
+						return;
+					}
 					console.error(e);
 
 					new Notice(
@@ -703,11 +788,21 @@ export default class DigitalGarden extends Plugin {
 			},
 		});
 
+		// Phones have no status bar, so publishes need a command of their own.
+		this.addCommand({
+			id: "open-publishes",
+			name: "Open publishes",
+			callback: () => void this.openPublishes(),
+		});
+
 		this.addCommand({
 			id: "dg-reorder-navigation",
 			name: "Reorder navigation",
 			callback: async () => {
-				this.openNavigationOrderModal();
+				await this.activatePublicationCenter({
+					tab: "site",
+					section: "navigation",
+				});
 			},
 		});
 
@@ -937,6 +1032,12 @@ export default class DigitalGarden extends Plugin {
 
 				return false;
 			}
+
+			if (e instanceof PublishBranchMissingError) {
+				notifyPublishBranchMissing(e);
+
+				return false;
+			}
 			console.error(e);
 			new Notice("Unable to publish note, something went wrong.");
 
@@ -1069,8 +1170,9 @@ export default class DigitalGarden extends Plugin {
 	}
 
 	/**
-	 * Called right after a garden is connected to Forestry.md (from the
-	 * settings tab or a deep link). The new garden has no home page yet
+	 * Called right after a garden is connected to Forestry.md from the
+	 * settings tab (Garden Key). Deep link connects do not call this, so they
+	 * never lead straight into publishing. The new garden has no home page yet
 	 * whatever the vault holds, so always offer to pick one. A note that is
 	 * already flagged dg-home (from an earlier garden) is listed first;
 	 * choosing it just publishes it to the new garden.
@@ -1082,15 +1184,17 @@ export default class DigitalGarden extends Plugin {
 	/**
 	 * `obsidian://digital-garden?...` deep links, used by the Forestry.md
 	 * dashboard:
-	 * - `connect=<code>`: one-click connect; the code is exchanged for the
-	 *   garden key server-side.
+	 * - `connect=<code>`: connect; the code is exchanged for the garden key
+	 *   server-side, then the user confirms this vault before settings change.
 	 * - `open=home-picker`: open the home page picker.
+	 * - `open=plugins[&plugin=<id>]`: open Garden Plugins on Browse & install,
+	 *   with that community plugin selected. Used by the forestry.md gallery.
 	 * Unknown parameters (e.g. the legacy `code`/`state` pair) are ignored.
 	 */
 	private registerDeepLinks() {
 		this.registerObsidianProtocolHandler("digital-garden", (params) => {
 			if (typeof params.connect === "string" && params.connect) {
-				void this.connectWithCode(params.connect);
+				void this.handleConnectDeepLink(params.connect);
 
 				return;
 			}
@@ -1103,77 +1207,88 @@ export default class DigitalGarden extends Plugin {
 				return;
 			}
 
-			Logger.info("Ignoring digital-garden deep link", params);
-		});
-	}
-
-	private async connectWithCode(code: string) {
-		new Notice("Connecting to Forestry.md…");
-
-		try {
-			const connection = await ForestryApi.exchangeConnectCode(code);
-
-			this.settings.publishPlatform = PublishPlatform.ForestryMd;
-			this.settings.forestrySettings.apiKey = connection.apiKey;
-
-			this.settings.forestrySettings.forestryPageName =
-				connection.pageName;
-			this.settings.forestrySettings.baseUrl = connection.baseUrl;
-			// saveSettings also (re)creates the site update tracker for the new key.
-			await this.saveSettings();
-
-			new Notice(
-				`Connected to Forestry.md garden ${connection.pageName} 🌱`,
-			);
-			this.afterForestryConnected();
-		} catch (e) {
-			Logger.error("Connect via deep link failed", e);
-
-			if (e instanceof ForestryApiError && e.kind === "unauthorized") {
-				new Notice(
-					"This connect link is invalid or has expired. Open your garden in the Forestry.md dashboard and click Connect again.",
-					10000,
+			if (params.open === "plugins") {
+				void this.openGardenPlugins(
+					typeof params.plugin === "string" && params.plugin
+						? params.plugin
+						: undefined,
 				);
 
 				return;
 			}
 
+			Logger.info("Ignoring digital-garden deep link", params);
+		});
+	}
+
+	private isGardenConnected(): boolean {
+		if (this.settings.publishPlatform === PublishPlatform.ForestryMd) {
+			return !!this.settings.forestrySettings.apiKey;
+		}
+
+		return (
+			!!this.settings.githubRepo &&
+			!!this.settings.githubUserName &&
+			!!this.settings.githubToken
+		);
+	}
+
+	/**
+	 * Garden Plugins, on the Publication Center's Site tab. From a plugin
+	 * link it opens on Browse & install with that plugin selected.
+	 */
+	async openGardenPlugins(pluginId?: string) {
+		if (!this.isGardenConnected()) {
 			new Notice(
-				"Couldn't reach Forestry.md to finish connecting. Check your connection and click Connect in the dashboard again.",
+				"Connect a garden first: open Settings → Digital Garden and connect it to Forestry.md or your GitHub repo. Then try again.",
 				10000,
 			);
+
+			return;
 		}
+
+		await this.activatePublicationCenter({
+			tab: "site",
+			section: "plugins",
+			pluginId,
+		});
+	}
+
+	/**
+	 * Deep link connect. Whichever vault is open receives the link, so the
+	 * user confirms this vault before any setting changes, and connecting
+	 * never publishes or opens the home page picker.
+	 */
+	private async handleConnectDeepLink(code: string) {
+		new Notice("Checking connect link from Forestry.md…");
+
+		await connectWithCode(code, {
+			vaultName: this.app.vault.getName(),
+			settings: this.settings,
+			exchange: (c) => ForestryApi.exchangeConnectCode(c),
+			confirm: (details) => confirmConnect(this.app, details),
+			// saveSettings also (re)creates the site update tracker for the new key.
+			saveSettings: () => this.saveSettings(),
+			reportVault: (apiKey, vaultName) =>
+				new ForestryApi(apiKey).confirmConnectedVault(vaultName),
+			notify: (message, timeout) => {
+				new Notice(message, timeout);
+			},
+			logError: (message, error) => Logger.error(message, error),
+		});
 	}
 
 	private showLimitNotice(error: LimitReachedError) {
 		notifyLimitReached(error);
 	}
 
-	async openNavigationOrderModal() {
-		const connection =
-			await PublishPlatformConnectionFactory.createPublishPlatformConnection(
-				this.settings,
-			);
-		const repositoryConnection = new RepositoryConnection(connection);
-
-		const publisher = new Publisher(
-			this.app.vault,
-			this.app.metadataCache,
-			this.settings,
-		);
-
-		const modal = new NavigationOrderModal(
-			this.app,
-			repositoryConnection,
-			publisher,
-			this.settings,
-			() => this.saveSettings(),
-		);
-
-		modal.open();
+	/** The Publication Center with the publish history open. */
+	private async openPublishes() {
+		await this.activatePublicationCenter();
+		this.siteUpdateTracker?.requestHistory();
 	}
 
-	async activatePublicationCenter() {
+	async activatePublicationCenter(target?: CenterTarget) {
 		const { workspace } = this.app;
 
 		let leaf = workspace.getLeavesOfType(VIEW_TYPE)[0];
@@ -1189,6 +1304,8 @@ export default class DigitalGarden extends Plugin {
 		// made since it was last viewed.
 		if (leaf.view instanceof PublicationCenterView) {
 			leaf.view.maybeRefresh();
+
+			if (target) leaf.view.show(target);
 		}
 	}
 }

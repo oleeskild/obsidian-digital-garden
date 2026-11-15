@@ -53,7 +53,6 @@
 	"dependencies": {
 		"@maks1ms/forgejo-js": "^16.0.0",
 		"@octokit/core": "^5.0.0",
-		"@popperjs/core": "^2.11.8",
 		"@sindresorhus/slugify": "^1.1.2",
 		"axios": "^1.18.1",
 		"crypto-js": "^4.2.0",
@@ -73,6 +72,8 @@
 		]
 	},
 	"overrides": {
-		"svelte": "$svelte"
+		"svelte": "$svelte",
+		"@codemirror/language": "^6.12.4",
+		"obsidian": "$obsidian"
 	}
 }

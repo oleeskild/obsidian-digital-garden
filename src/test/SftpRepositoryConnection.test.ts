@@ -163,7 +163,7 @@ describe("SFTP publication provider", () => {
 			"get:/garden/content/notes/a.md",
 			"get:/garden/content/notes/nested/b.md",
 		]);
-		expect(progress.at(-1)).toMatchObject({ completed: 2, total: 2 });
+		expect(progress[progress.length - 1]).toMatchObject({ completed: 2, total: 2 });
 		expect(tree.map((entry) => entry.path)).toEqual(files);
 	});
 });

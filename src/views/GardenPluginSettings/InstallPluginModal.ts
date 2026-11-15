@@ -18,6 +18,9 @@ export class InstallPluginModal {
 	constructor(
 		private app: App,
 		private settings: DigitalGardenSettings,
+		private saveSettings: () => Promise<void>,
+		/** Called after the install writes to the site. */
+		private onSiteChanged: () => void = () => {},
 	) {
 		this.modal = new Modal(app);
 		this.modal.titleEl.innerText = "Install Garden Plugin";
@@ -33,6 +36,7 @@ export class InstallPluginModal {
 			new RepositoryConnection(connection),
 			this.settings,
 		);
+		manager.onSiteChanged = this.onSiteChanged;
 
 		this.modal.onClose = () => {
 			if (this.view) {
@@ -50,6 +54,7 @@ export class InstallPluginModal {
 				props: {
 					manager,
 					settings: this.settings,
+					saveSettings: this.saveSettings,
 					close: () => this.modal.close(),
 				},
 			});

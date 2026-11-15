@@ -1,12 +1,46 @@
 import Logger from "js-logger";
 import DigitalGardenPluginInfo from "../models/pluginInfo";
 import {
-	IRepositoryConnection,
+	RepositoryConnection,
 	TRepositoryContent,
 } from "./RepositoryConnection";
 
 import { Base64 } from "js-base64";
 const logger = Logger.get("digital-garden-site-manager");
+
+/**
+ * Written (under the content base directory) by every template update PR,
+ * holding the template release it brought the garden to. Lets "is there an
+ * update?" be a version comparison, so customized template files no longer
+ * look like a pending update forever (oleeskild/digitalgarden#408).
+ */
+export const TEMPLATE_VERSION_FILE = ".digitalgarden-template-version";
+
+/**
+ * Compare release tags like `1.93.0` / `v1.93.0`. Returns > 0 when `a` is
+ * newer. Tags that are not plain dotted numbers count as newer when they
+ * differ, so an unexpected tag errs towards offering the update.
+ */
+export const compareTemplateVersions = (a: string, b: string): number => {
+	const parse = (version: string) =>
+		version.trim().replace(/^v/, "").split(".").map(Number);
+
+	const [partsA, partsB] = [parse(a), parse(b)];
+
+	if ([...partsA, ...partsB].some(Number.isNaN)) {
+		return a.trim() === b.trim() ? 0 : 1;
+	}
+
+	for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
+		const diff = (partsA[i] ?? 0) - (partsB[i] ?? 0);
+
+		if (diff !== 0) {
+			return diff;
+		}
+	}
+
+	return 0;
+};
 
 interface IUpdateFileInfo {
 	path: string;
@@ -14,14 +48,21 @@ interface IUpdateFileInfo {
 }
 
 interface IUpdateCheckerProps {
-	baseGardenConnection: IRepositoryConnection;
-	userGardenConnection: IRepositoryConnection;
+	baseGardenConnection: RepositoryConnection;
+	userGardenConnection: RepositoryConnection;
 }
 
 interface IUpdateProps extends IUpdateCheckerProps {
 	filesToChange: IUpdateInfo;
-	defaultBranch: string;
 	newestTemplateVersion: string;
+	/**
+	 * Whether a newer template release exists. `false` means the garden is on
+	 * the latest version but some template files differ (usually the user's
+	 * own customizations); the updater can then re-apply the template.
+	 */
+	updateAvailable?: boolean;
+	/** Version from {@link TEMPLATE_VERSION_FILE}; unset for older gardens. */
+	installedVersion?: string;
 }
 
 interface IUpdateInfo {
@@ -31,10 +72,10 @@ interface IUpdateInfo {
 }
 
 export class TemplateUpdateChecker {
-	baseGardenConnection: IRepositoryConnection;
-	userGardenConnection: IRepositoryConnection;
-	defaultBranch?: string;
+	baseGardenConnection: RepositoryConnection;
+	userGardenConnection: RepositoryConnection;
 	newestTemplateVersion?: string;
+	installedVersion?: string;
 
 	constructor({
 		baseGardenConnection,
@@ -54,6 +95,16 @@ export class TemplateUpdateChecker {
 		return file;
 	}
 
+	/**
+	 * Template file paths (from plugin-info.json) are relative to the template root.
+	 * In the user's repo the template may live under a content base directory, so
+	 * lookups and writes there must be prefixed. IUpdateFileInfo paths stay
+	 * template-relative; the prefix is applied at the user-repo boundary only.
+	 */
+	private get userContentBase(): string {
+		return this.userGardenConnection.contentBaseDir;
+	}
+
 	private getFilesToDelete(
 		pluginInfo: DigitalGardenPluginInfo,
 		userFileList: NonNullable<TRepositoryContent>,
@@ -61,7 +112,10 @@ export class TemplateUpdateChecker {
 		const filesToDelete = [];
 
 		for (const file of pluginInfo.filesToDelete) {
-			const currentFile = this.getFileInfoFromContent(userFileList, file);
+			const currentFile = this.getFileInfoFromContent(
+				userFileList,
+				this.userContentBase + file,
+			);
 
 			if (currentFile) {
 				filesToDelete.push({ path: file, sha: currentFile.sha });
@@ -78,7 +132,10 @@ export class TemplateUpdateChecker {
 		const filesToUpdate = [];
 
 		for (const file of pluginInfo.filesToModify) {
-			const currentFile = this.getFileInfoFromContent(userFileList, file);
+			const currentFile = this.getFileInfoFromContent(
+				userFileList,
+				this.userContentBase + file,
+			);
 
 			const baseFile = this.getFileInfoFromContent(
 				baseGardenFileList,
@@ -100,7 +157,10 @@ export class TemplateUpdateChecker {
 		const filesToAdd = [];
 
 		for (const file of pluginInfo.filesToAdd) {
-			const currentFile = this.getFileInfoFromContent(userFileList, file);
+			const currentFile = this.getFileInfoFromContent(
+				userFileList,
+				this.userContentBase + file,
+			);
 
 			if (!currentFile) {
 				filesToAdd.push({ path: file });
@@ -123,34 +183,60 @@ export class TemplateUpdateChecker {
 		return latestRelease.tag_name;
 	}
 
+	/**
+	 * With a {@link TEMPLATE_VERSION_FILE} in the garden, an update is
+	 * available only when a newer release exists; differing template files on
+	 * the latest version are reported as re-applicable, not as an update.
+	 * Gardens without the file (never updated since it was introduced) fall
+	 * back to "any template file differs means update".
+	 *
+	 * Returns a {@link TemplateUpdater} when there is anything to apply,
+	 * otherwise the checker itself.
+	 */
 	async checkForUpdates() {
-		const [updateInfo, templateVersion] = await Promise.all([
-			this.getFilesToUpdate(),
-			this.getTemplateVersion(),
-		]);
+		const [{ updateInfo, installedVersion }, templateVersion] =
+			await Promise.all([
+				this.inspectUserGarden(),
+				this.getTemplateVersion(),
+			]);
 
 		if (!templateVersion) {
 			throw new Error("Unable to get update info");
 		}
 
-		if (!updateInfo) {
-			this.newestTemplateVersion = templateVersion;
+		this.newestTemplateVersion = templateVersion;
+		this.installedVersion = installedVersion;
 
+		const updateAvailable = installedVersion
+			? compareTemplateVersions(templateVersion, installedVersion) > 0
+			: updateInfo !== null;
+
+		if (!updateAvailable && !updateInfo) {
 			return this;
 		}
-
-		this.newestTemplateVersion = templateVersion;
 
 		return new TemplateUpdater({
 			baseGardenConnection: this.baseGardenConnection,
 			userGardenConnection: this.userGardenConnection,
-			filesToChange: updateInfo,
-			defaultBranch: this.defaultBranch as string,
+			filesToChange: updateInfo ?? {
+				filesToDelete: [],
+				filesToUpdate: [],
+				filesToAdd: [],
+			},
 			newestTemplateVersion: templateVersion,
+			updateAvailable,
+			installedVersion,
 		});
 	}
 
 	async getFilesToUpdate(): Promise<IUpdateInfo | null> {
+		return (await this.inspectUserGarden()).updateInfo;
+	}
+
+	private async inspectUserGarden(): Promise<{
+		updateInfo: IUpdateInfo | null;
+		installedVersion?: string;
+	}> {
 		const { baseGardenFileList, pluginInfo } = await this.getPluginInfo(
 			this.baseGardenConnection,
 		);
@@ -159,21 +245,13 @@ export class TemplateUpdateChecker {
 			throw new Error("Unable to get base garden file list");
 		}
 
-		const repoInfo = await this.baseGardenConnection.getRepositoryInfo();
-
-		const defaultBranch = repoInfo?.default_branch;
-
-		if (!defaultBranch) {
-			throw new Error("Unable to get default branch");
-		}
-		this.defaultBranch = defaultBranch;
-
-		const userFileList =
-			await this.userGardenConnection.getContent(defaultBranch);
+		const userFileList = await this.userGardenConnection.getContent("HEAD");
 
 		if (!userFileList) {
 			throw new Error("Unable to get user file list");
 		}
+
+		const installedVersion = await this.getInstalledVersion(userFileList);
 
 		const filesToDelete = this.getFilesToDelete(pluginInfo, userFileList);
 
@@ -190,17 +268,35 @@ export class TemplateUpdateChecker {
 			filesToUpdate.length === 0 &&
 			filesToAdd.length === 0
 		) {
-			return null;
+			return { updateInfo: null, installedVersion };
 		}
 
 		return {
-			filesToDelete,
-			filesToUpdate,
-			filesToAdd,
+			updateInfo: { filesToDelete, filesToUpdate, filesToAdd },
+			installedVersion,
 		};
 	}
 
-	private async getPluginInfo(baseGardenConnection: IRepositoryConnection) {
+	private async getInstalledVersion(
+		userFileList: NonNullable<TRepositoryContent>,
+	): Promise<string | undefined> {
+		const versionFile = this.getFileInfoFromContent(
+			userFileList,
+			this.userContentBase + TEMPLATE_VERSION_FILE,
+		);
+
+		if (!versionFile?.sha) {
+			return undefined;
+		}
+
+		const content = await this.userGardenConnection.getBlob(
+			versionFile.sha,
+		);
+
+		return content ? Base64.decode(content).trim() || undefined : undefined;
+	}
+
+	private async getPluginInfo(baseGardenConnection: RepositoryConnection) {
 		logger.info("Getting plugin info");
 
 		const pluginInfoResponse =
@@ -229,115 +325,149 @@ export class TemplateUpdateChecker {
 
 export class TemplateUpdater {
 	filesToChange: IUpdateInfo;
-	defaultBranch: string;
-	baseGardenConnection: IRepositoryConnection;
-	userGardenConnection: IRepositoryConnection;
+	baseGardenConnection: RepositoryConnection;
+	userGardenConnection: RepositoryConnection;
 	newestTemplateVersion: string;
+	updateAvailable: boolean;
+	installedVersion?: string;
 
 	constructor({
 		baseGardenConnection,
 		userGardenConnection,
 		filesToChange,
-		defaultBranch,
 		newestTemplateVersion,
+		updateAvailable = true,
+		installedVersion,
 	}: IUpdateProps) {
 		this.filesToChange = filesToChange;
-		this.defaultBranch = defaultBranch;
 		this.baseGardenConnection = baseGardenConnection;
 		this.userGardenConnection = userGardenConnection;
 		this.newestTemplateVersion = newestTemplateVersion;
+		this.updateAvailable = updateAvailable;
+		this.installedVersion = installedVersion;
 	}
 
-	async updateTemplate() {
+	/** Number of template files the update would add, change or delete. */
+	get changedFileCount(): number {
 		const { filesToDelete, filesToUpdate, filesToAdd } = this.filesToChange;
 
-		const { branchName } = await this.createNewBranch();
-
-		logger.info("Deleting files");
-		await this.deleteFiles(filesToDelete, branchName);
-
-		logger.info("Updating files");
-
-		// todo get unique files (no add without sha then update)
-		await this.addOrUpdateFiles(
-			[...filesToUpdate, ...filesToAdd],
-			branchName,
-		);
-
-		logger.info("Adding files");
-		await this.addOrUpdateFiles(filesToAdd, branchName);
-
-		try {
-			return await this.userGardenConnection.createPullRequest({
-				title: `Update template to version ${this.newestTemplateVersion}`,
-				head: branchName,
-				base: this.defaultBranch,
-				body: `Update to latest template version.\n [Release Notes](https://github.com/oleeskild/digitalgarden/releases/tag/${this.newestTemplateVersion})`,
-			});
-		} catch (e) {
-			return "";
-		}
+		return filesToDelete.length + filesToUpdate.length + filesToAdd.length;
 	}
 
-	private async createNewBranch(): Promise<{
-		branchName: string;
-	}> {
-		const uuid = crypto.randomUUID();
+	private get versionFileAddition() {
+		return {
+			path:
+				this.userGardenConnection.contentBaseDir +
+				TEMPLATE_VERSION_FILE,
+			content: Base64.encode(`${this.newestTemplateVersion}\n`),
+		};
+	}
 
-		const branchName =
-			"update-template-to-v" + this.newestTemplateVersion + "-" + uuid;
+	/**
+	 * Record the latest template version without touching any template file,
+	 * as a direct commit to the garden's branch. For gardens from before
+	 * {@link TEMPLATE_VERSION_FILE} whose customized files would otherwise
+	 * keep reporting an update.
+	 */
+	async markAsUpToDate() {
+		await this.userGardenConnection.commitChanges({
+			additions: [this.versionFileAddition],
+			message: `Mark template as version ${this.newestTemplateVersion}`,
+		});
+	}
 
-		const latestCommit = await this.userGardenConnection.getLatestCommit();
+	/**
+	 * Open a pull request that brings the garden up to the template version.
+	 *
+	 * The whole update is one commit: every template file is fetched first,
+	 * then blobs, tree and commit are created on top of the garden branch's
+	 * tip, and only then is the update branch created pointing at it. A
+	 * failure part way (e.g. a GitHub 429) therefore leaves no half-updated
+	 * branch behind; retrying starts from a clean slate.
+	 */
+	async updateTemplate() {
+		const { filesToDelete, filesToUpdate, filesToAdd } = this.filesToChange;
+		const contentBaseDir = this.userGardenConnection.contentBaseDir;
+
+		// The update is a pull request into the garden's own branch: the
+		// publish branch when one is set, otherwise the default branch.
+		const baseBranch = await this.userGardenConnection.getWriteBranch();
+
+		const latestCommit =
+			await this.userGardenConnection.getLatestCommit(baseBranch);
 
 		if (!latestCommit) {
 			throw new Error("Unable to get latest commit");
 		}
 
-		await this.userGardenConnection.createBranch(
-			branchName,
-			latestCommit.sha,
+		logger.info("Fetching template files");
+
+		const templateAdditions = await Promise.all(
+			[...filesToUpdate, ...filesToAdd].map(async (file) => {
+				// Content comes from the base template repo (template-relative
+				// path), but lands in the user's repo under its content base
+				// directory.
+				const baseTemplateFile =
+					await this.baseGardenConnection.getFile(file.path);
+
+				if (!baseTemplateFile) {
+					throw new Error(`Unable to get file ${file.path}`);
+				}
+
+				return {
+					path: contentBaseDir + file.path,
+					// The contents API wraps base64 in newlines.
+					content: baseTemplateFile.content.replace(/\s/g, ""),
+				};
+			}),
 		);
 
-		return { branchName };
-	}
+		logger.info("Committing template update");
 
-	private async deleteFiles(
-		filesToDelete: IUpdateFileInfo[],
-		branch: string,
-	) {
-		for (const file of filesToDelete) {
-			await this.userGardenConnection.deleteFile(file.path, {
-				branch,
-				sha: file.sha,
-			});
-		}
-	}
+		const title = this.updateAvailable
+			? `Update template to version ${this.newestTemplateVersion}`
+			: `Re-apply template version ${this.newestTemplateVersion}`;
 
-	private async addOrUpdateFiles(
-		filesToAdd: IUpdateFileInfo[],
-		branch: string,
-	) {
-		for (const file of filesToAdd) {
-			const baseTemplateFile = await this.baseGardenConnection.getFile(
-				file.path,
+		const commitSha = await this.userGardenConnection.createCommit({
+			additions: [...templateAdditions, this.versionFileAddition],
+			deletions: filesToDelete.map((file) => contentBaseDir + file.path),
+			message: title,
+			parent: latestCommit,
+		});
+
+		const branchName =
+			"update-template-to-v" +
+			this.newestTemplateVersion +
+			"-" +
+			crypto.randomUUID();
+
+		await this.userGardenConnection.createBranch(branchName, commitSha);
+
+		try {
+			const pr = await this.userGardenConnection.octokit.request(
+				"POST /repos/{owner}/{repo}/pulls",
+				{
+					...this.userGardenConnection.getBasePayload(),
+					title,
+					head: branchName,
+					base: baseBranch,
+					body: `Update to latest template version.\n [Release Notes](https://github.com/oleeskild/digitalgarden/releases/tag/${this.newestTemplateVersion})`,
+				},
 			);
 
-			if (!baseTemplateFile) {
-				throw new Error(`Unable to get file ${file}`);
-			}
-
-			await this.userGardenConnection.updateFile({
-				content: baseTemplateFile.content,
-				path: file.path,
-				branch: branch,
-				sha: file.sha,
-				message: "Update files",
-			});
+			return pr?.data?.html_url;
+		} catch (e) {
+			return "";
 		}
 	}
 }
 
+/** A newer template release is available for the garden. */
 export const hasUpdates = (
 	updater: TemplateUpdater | TemplateUpdateChecker,
-): updater is TemplateUpdater =>
-	(updater as TemplateUpdater).filesToChange !== undefined;
+): boolean => updater instanceof TemplateUpdater && updater.updateAvailable;
+
+/** There is something to apply: a newer release or differing template files. */
+export const canApplyTemplate = (
+	updater: TemplateUpdater | TemplateUpdateChecker,
+): updater is TemplateUpdater => updater instanceof TemplateUpdater;
