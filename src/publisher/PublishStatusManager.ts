@@ -69,9 +69,11 @@ export default class PublishStatusManager implements IPublishStatusManager {
 
 		const connection = await this.siteManager.getUserGardenConnection();
 		const branchStatus = await connection.getPublishBranchStatus?.();
+
 		const ref = branchStatus?.exists
 			? branchStatus.branch
 			: branchStatus?.defaultBranch ?? "HEAD";
+
 		const contentTree = await connection.getContent(
 			ref,
 			(progress) =>

@@ -246,10 +246,12 @@ export async function publishSiteChanges(options: {
 	if (assets.length === 0) return;
 
 	const connection = await siteManager.getUserGardenConnection();
+
 	for (const asset of assets) {
 		if (connection instanceof RepositoryConnection) {
 			const { owner, repo } = connection.getBasePayload();
 			const branch = await connection.getPublishBranch();
+
 			if (asset === "logo") {
 				await uploadLogo(
 					vault,
@@ -272,6 +274,7 @@ export async function publishSiteChanges(options: {
 		} else {
 			await publishProviderAsset(connection, vault, settings, asset);
 		}
+
 		settings.siteAssetBaseline = {
 			logoPath: settings.siteAssetBaseline?.logoPath ?? "",
 			faviconPath: settings.siteAssetBaseline?.faviconPath ?? "",
@@ -289,6 +292,7 @@ async function publishProviderAsset(
 ) {
 	const sourcePath = assetPath(settings, asset);
 	const file = sourcePath ? vault.getAbstractFileByPath(sourcePath) : null;
+
 	if (sourcePath && !(file instanceof TFile)) {
 		throw new Error(`${sourcePath} isn't a file in your vault.`);
 	}
@@ -300,10 +304,12 @@ async function publishProviderAsset(
 			? file.extension.toLowerCase()
 			: undefined;
 	const basePath = sitePath(settings, `/${asset}`);
+
 	if (file instanceof TFile) {
 		const path = `${basePath}.${extension}`;
 		const content = arrayBufferToBase64(await vault.readBinary(file));
 		const current = await connection.getFile(path);
+
 		if (current?.content?.replace(/\s/g, "") !== content) {
 			await connection.updateFile({ path, content, sha: current?.sha });
 		}
@@ -313,10 +319,12 @@ async function publishProviderAsset(
 		asset === "favicon"
 			? ["svg"]
 			: ["png", "jpg", "jpeg", "gif", "svg", "webp"];
+
 	for (const ext of extensions) {
 		if (sourcePath && ext === extension) continue;
 		const path = `${basePath}.${ext}`;
 		const current = await connection.getFile(path);
+
 		if (current?.sha)
 			await connection.deleteFile(path, { sha: current.sha });
 	}

@@ -364,35 +364,51 @@ export default class Publisher {
 	}
 
 	validateSettings() {
+		if (
+			this.settings.publishPlatform !== PublishPlatform.SelfHosted &&
+			this.settings.publishPlatform !== PublishPlatform.ForestryMd
+		) {
+			try {
+				PublishPlatformConnectionFactory.createPublishPlatformConnection(
+					this.settings,
+				).validateSettings();
+			} catch (error) {
+				new Notice(`Config error: ${describeError(error)}`);
+				throw error;
+			}
+
+			return;
+		}
+
 		if (this.settings.publishPlatform === PublishPlatform.ForestryMd) {
 			// For forestry.md, validate forestry settings instead of GitHub
 			if (!this.settings.forestrySettings.apiKey) {
-				new Notice(
-					"Config error: You need to define a Forestry.md Garden Key in the plugin settings",
-				);
-				throw {};
+				const message =
+					"Config error: You need to define a Forestry.md Garden Key in the plugin settings";
+				new Notice(message);
+				throw new Error(message);
 			}
 		} else {
 			// For SelfHosted, validate GitHub settings
 			if (!this.settings.githubRepo) {
-				new Notice(
-					"Config error: You need to define a GitHub repo in the plugin settings",
-				);
-				throw {};
+				const message =
+					"Config error: You need to define a GitHub repo in the plugin settings";
+				new Notice(message);
+				throw new Error(message);
 			}
 
 			if (!this.settings.githubUserName) {
-				new Notice(
-					"Config error: You need to define a GitHub Username in the plugin settings",
-				);
-				throw {};
+				const message =
+					"Config error: You need to define a GitHub Username in the plugin settings";
+				new Notice(message);
+				throw new Error(message);
 			}
 
 			if (!this.settings.githubToken) {
-				new Notice(
-					"Config error: You need to define a GitHub Token in the plugin settings",
-				);
-				throw {};
+				const message =
+					"Config error: You need to define a GitHub Token in the plugin settings";
+				new Notice(message);
+				throw new Error(message);
 			}
 		}
 	}

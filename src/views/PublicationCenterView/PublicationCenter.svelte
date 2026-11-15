@@ -400,6 +400,7 @@
 
 		try {
 			statusProgress = "";
+
 			const s = await statusManager.getPublishStatus((progress) => {
 				if (!background) statusProgress = progress.message;
 			});

@@ -91,6 +91,7 @@ export default class SettingView {
 	async switchPublishPlatform(platform: PublishPlatform) {
 		this.settings.publishPlatform = platform;
 		this.settings.publicationProvider = providerForPlatform(platform);
+
 		if (
 			platform === PublishPlatform.Forgejo ||
 			platform === PublishPlatform.SelfHosted
@@ -118,6 +119,7 @@ export default class SettingView {
 					(this.settings.gitToken || this.settings.githubToken),
 			);
 		}
+
 		if (this.settings.publishPlatform === PublishPlatform.Sftp) {
 			return Boolean(
 				this.settings.sftpHost &&
@@ -125,6 +127,7 @@ export default class SettingView {
 					this.settings.sftpRemoteRoot,
 			);
 		}
+
 		if (this.settings.publishPlatform === PublishPlatform.LocalFolder) {
 			return Boolean(this.settings.localExportPath);
 		}
@@ -171,6 +174,7 @@ export default class SettingView {
 					"GitHub (self-hosted)",
 				);
 				dd.addOption(PublishPlatform.Forgejo, "Forgejo");
+
 				if (Platform.isDesktop) {
 					dd.addOption(PublishPlatform.Sftp, "SFTP");
 					dd.addOption(PublishPlatform.LocalFolder, "Local folder");
@@ -190,6 +194,7 @@ export default class SettingView {
 		const output = root.createEl("details");
 		output.createEl("summary", { text: "Publishing output" });
 		initializeCustomPathSettings(this, output);
+
 		new Setting(output)
 			.setName("Frontmatter format")
 			.setDesc("Format used for frontmatter in published notes.")

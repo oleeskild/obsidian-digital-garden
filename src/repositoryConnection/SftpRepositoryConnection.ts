@@ -245,10 +245,12 @@ export class SftpRepositoryConnection implements IRepositoryConnection {
 		const client = new SftpClient();
 
 		const privateKeyPath = this.expandHome(
-			this.settings.sftpPrivateKeyPath.trim() ||
+			this.settings.sftpPrivateKeyPath?.trim() ||
 				DEFAULT_SFTP_PRIVATE_KEY_PATH,
 		);
-		const expectedFingerprint = this.settings.sftpHostKeyFingerprint.trim();
+
+		const expectedFingerprint =
+			this.settings.sftpHostKeyFingerprint?.trim();
 		let privateKey: Buffer | undefined;
 
 		try {
