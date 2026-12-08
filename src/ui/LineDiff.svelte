@@ -6,7 +6,7 @@
 <div>
 	{#if diff}
 		<div>
-			{#each diff as part}
+			{#each diff as part, i (i)}
 				{#if part.added}
 					<span class="added dg-diff-add">{part.value}</span>
 				{:else if part.removed}

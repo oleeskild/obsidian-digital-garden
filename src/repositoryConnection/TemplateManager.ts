@@ -456,7 +456,7 @@ export class TemplateUpdater {
 			);
 
 			return pr?.data?.html_url;
-		} catch (e) {
+		} catch {
 			return "";
 		}
 	}

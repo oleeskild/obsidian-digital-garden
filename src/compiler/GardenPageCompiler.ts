@@ -370,7 +370,7 @@ export class GardenPageCompiler implements ITextNodeProcessor {
 					RegExp(filter.pattern, filter.flags),
 					filter.replace,
 				);
-			} catch (e) {
+			} catch {
 				Logger.error(
 					`Invalid regex: ${filter.pattern} ${filter.flags}`,
 				);
@@ -1252,7 +1252,7 @@ export class GardenPageCompiler implements ITextNodeProcessor {
 					}
 
 					return `![${name}](${encodeURI(cmsImgPath)})`;
-				} catch (e) {
+				} catch {
 					return;
 				}
 			};

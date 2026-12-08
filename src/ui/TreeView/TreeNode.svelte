@@ -99,7 +99,7 @@
 				{/if}
 			</span>
 			{#if expanded}
-				{#each tree.children as child}
+				{#each tree.children as child (child.path)}
 					<svelte:self
 						on:toggle={dispatchChecked}
 						on:showDiff={(e) => dispatchShowDiff(e.detail.node)}

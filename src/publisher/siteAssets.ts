@@ -73,7 +73,7 @@ export async function uploadFavicon(
 
 			return;
 		}
-	} catch (error) {
+	} catch {
 		faviconExists = false;
 	}
 

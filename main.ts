@@ -188,7 +188,7 @@ export default class DigitalGarden extends Plugin {
 		console.log("Initializing DigitalGarden plugin v" + this.appVersion);
 		await this.loadSettings();
 
-		this.settings.logLevel && Logger.setLevel(this.settings.logLevel);
+		if (this.settings.logLevel) Logger.setLevel(this.settings.logLevel);
 
 		Logger.info(
 			"Digital garden log level set to " + Logger.getLevel().name,

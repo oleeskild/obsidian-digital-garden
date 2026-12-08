@@ -4,7 +4,6 @@
 
 	/** Whether the tutorial still shows; lets other banners wait their turn. */
 	export function isTutorialPending(): boolean {
-		// eslint-disable-next-line no-undef
 		return !localStorage.getItem(TUTORIAL_KEY);
 	}
 </script>
@@ -18,7 +17,7 @@
 
 	function dismiss() {
 		visible = false;
-		// eslint-disable-next-line no-undef
+
 		localStorage.setItem(TUTORIAL_KEY, "true");
 	}
 </script>

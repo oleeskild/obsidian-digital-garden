@@ -89,7 +89,7 @@
 			No notes will be affected by the change
 		{/if}
 		<code>
-			{#each diff as change}
+			{#each diff as change, i (i)}
 				<LineDiff diff={change} />
 			{/each}
 		</code>

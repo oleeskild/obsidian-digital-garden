@@ -9,7 +9,7 @@
 </script>
 
 <div class="dg-pc-unified">
-	{#each rows as row}
+	{#each rows as row, i (i)}
 		{#if row.type === "gap"}
 			<div class="dg-pc-gap">
 				⋯ {row.hiddenCount} unchanged {row.hiddenCount === 1

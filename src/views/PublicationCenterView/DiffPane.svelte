@@ -126,7 +126,7 @@
 						<span class="dg-pc-plan-count">{plan.site.length}</span>
 					</h4>
 					<ul class="dg-pc-plan-list">
-						{#each plan.site.slice(0, MAX_ITEMS) as label}
+						{#each plan.site.slice(0, MAX_ITEMS) as label, i (i)}
 							<li>
 								<button
 									class="dg-pc-plan-item"
