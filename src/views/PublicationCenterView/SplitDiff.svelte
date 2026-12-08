@@ -22,9 +22,9 @@
 </script>
 
 <div class="dg-pc-split">
-	{#each rows as row}
+	{#each rows as row, i (i)}
 		<div class="dg-pc-srow">
-			{#each [row.left, row.right] as cell}
+			{#each [row.left, row.right] as cell, side (side)}
 				<div class="dg-pc-scell {cellClass(cell)}">
 					<span class="dg-pc-ln">{cell?.lineNo ?? ""}</span>
 					<span class="dg-pc-sign" aria-hidden="true"

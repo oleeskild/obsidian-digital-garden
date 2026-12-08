@@ -15,20 +15,19 @@
 	const IMAGE_FIX_NOTICE_KEY = "dg-dismissed-image-fix-notice";
 	const BASES_NOTICE_KEY = "dg-dismissed-bases-support-notice";
 
-	// eslint-disable-next-line no-undef
 	let showImageFix = !localStorage.getItem(IMAGE_FIX_NOTICE_KEY);
-	// eslint-disable-next-line no-undef
+
 	let showBases = !localStorage.getItem(BASES_NOTICE_KEY);
 
 	function dismissImageFix() {
 		showImageFix = false;
-		// eslint-disable-next-line no-undef
+
 		localStorage.setItem(IMAGE_FIX_NOTICE_KEY, "true");
 	}
 
 	function dismissBases() {
 		showBases = false;
-		// eslint-disable-next-line no-undef
+
 		localStorage.setItem(BASES_NOTICE_KEY, "true");
 	}
 
@@ -58,7 +57,7 @@
 			<Icon name="alert-triangle" />
 			Check before publishing
 		</div>
-		{#each problematicFiles as file}
+		{#each problematicFiles as file, i (i)}
 			<div class="dg-pc-problem">
 				<span class="dg-pc-problem-path">{file.path}</span>
 				<span>{file.issue}</span>

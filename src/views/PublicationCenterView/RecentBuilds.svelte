@@ -138,7 +138,8 @@
 
 	$: watched = builds.find((b) => b.runId === $updates.watchedRunId) ?? null;
 
-	$: strip = ((): Strip | null => {
+	// messageStep is passed in so the line is re-picked as it rotates.
+	$: strip = ((_step: number): Strip | null => {
 		const {
 			phase,
 			awaitingNewBuild,
@@ -146,8 +147,6 @@
 			timedOut,
 			timedOutBeforeStart,
 		} = $updates;
-
-		messageStep; // re-pick the line as it rotates
 
 		if (awaitingNewBuild) {
 			return {
@@ -246,7 +245,7 @@
 		}
 
 		return null;
-	})();
+	})(messageStep);
 
 	const reduceMotion =
 		typeof window !== "undefined" &&
@@ -299,7 +298,9 @@
 		announcement = checkNote ? `${checkNote}.` : announcement;
 	}
 
-	$: strip?.kind, strip?.build?.runId, (checkNote = "");
+	// Clear the note when the strip moves on to another state or build.
+	const cleared = (..._deps: unknown[]) => "";
+	$: checkNote = cleared(strip?.kind, strip?.build?.runId);
 
 	$: slow =
 		building &&
@@ -707,7 +708,8 @@ alone under the headline. -->
 				<span class="dg-sr-only">{status.label}: </span>{#if lead}<span
 						class="dg-muted"
 						aria-hidden="true">{lead}</span
-					>{" "}{/if}<strong>{buildHeadline(build, planting)}</strong>
+					>
+				{/if}<strong>{buildHeadline(build, planting)}</strong>
 			</span>
 			{#if isRunning(build)}
 				<span class="dg-builds-meta">
@@ -883,7 +885,7 @@ for screen readers. -->
 								{#if build.friendlyError?.affectedNotes?.length}
 									<p class="dg-muted">Notes involved:</p>
 									<ul class="dg-builds-notes">
-										{#each build.friendlyError.affectedNotes as note}
+										{#each build.friendlyError.affectedNotes as note, i (i)}
 											{@const path = findNote(note)}
 											<li>
 												{#if path}

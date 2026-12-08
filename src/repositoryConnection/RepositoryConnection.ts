@@ -233,7 +233,7 @@ export class RepositoryConnection {
 			if (response.status === 200) {
 				return response.data;
 			}
-		} catch (error) {
+		} catch {
 			throw new Error(
 				`Could not get file ${""} from repository ${this.getRepositoryName()}`,
 			);
@@ -268,7 +268,7 @@ export class RepositoryConnection {
 			) {
 				return response.data;
 			}
-		} catch (error) {
+		} catch {
 			throw new Error(
 				`Could not get file ${path} from repository ${this.getRepositoryName()}`,
 			);

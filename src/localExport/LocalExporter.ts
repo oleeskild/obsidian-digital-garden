@@ -177,10 +177,10 @@ export class LocalExporter {
 		// Plain require() here (not a static import) so the builtins are only
 		// touched when an export actually runs. Obsidian loads plugins as
 		// CommonJS, so require is available on desktop.
-		/* eslint-disable @typescript-eslint/no-var-requires -- intentional lazy load */
+		/* eslint-disable @typescript-eslint/no-require-imports -- intentional lazy load */
 		this.fs = require("fs/promises") as typeof FsPromises;
 		this.path = require("path") as typeof Path;
-		/* eslint-enable @typescript-eslint/no-var-requires -- end of intentional lazy load */
+		/* eslint-enable @typescript-eslint/no-require-imports -- end of intentional lazy load */
 	}
 
 	private async validateTargetPath(targetPath: string): Promise<void> {

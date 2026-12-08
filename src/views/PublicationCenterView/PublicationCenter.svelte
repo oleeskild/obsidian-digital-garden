@@ -424,7 +424,6 @@
 					}.`,
 				);
 			} else {
-				// eslint-disable-next-line no-undef
 				console.error(
 					"Publication Center: background refresh failed",
 					e,

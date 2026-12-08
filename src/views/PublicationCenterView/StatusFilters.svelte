@@ -20,7 +20,7 @@
 
 {#if shown.length > 0}
 	<div class="dg-pc-filters" role="group" aria-label="Show notes by status">
-		{#each shown as status}
+		{#each shown as status (status)}
 			<button
 				class="dg-pc-chip"
 				class:active={active.has(status)}

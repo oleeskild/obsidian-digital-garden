@@ -2,7 +2,6 @@ import dotevnt from "dotenv";
 import fs from "fs";
 import path from "path";
 dotevnt.config();
-import copyfiles from "copyfiles";
 import Logger from "js-logger";
 
 const gardenSettings = {
@@ -93,4 +92,6 @@ fs.writeFile(
 const FILES_TO_COPY = ["main.js", "manifest.json", "styles.css"];
 console.log("Copying generated files to test vault");
 // copy generated files to test vault
-copyfiles([...FILES_TO_COPY, TEST_VAULT_PATH], {}, () => {});
+for (const file of FILES_TO_COPY) {
+	fs.copyFileSync(file, path.join(TEST_VAULT_PATH, file));
+}

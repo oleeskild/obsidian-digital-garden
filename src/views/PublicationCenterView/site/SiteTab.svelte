@@ -46,8 +46,12 @@
 		return { update: reveal };
 	}
 
-	$: countFor = (id: SiteTabSection) =>
-		[...$changes.values()].filter((c) => c.section === id).length;
+	$: counts = [...$changes.values()].reduce(
+		(acc, c) => acc.set(c.section, (acc.get(c.section) ?? 0) + 1),
+		new Map<string, number>(),
+	);
+	const countFor = (id: SiteTabSection, all: Map<string, number>) =>
+		all.get(id) ?? 0;
 </script>
 
 <div class="dg-site">
@@ -62,8 +66,9 @@
 			>
 				<Icon name={section.icon} />
 				<span class="dg-site-nav-label">{section.label}</span>
-				{#if countFor(section.id) > 0}
-					<span class="dg-site-nav-count">{countFor(section.id)}</span
+				{#if countFor(section.id, counts) > 0}
+					<span class="dg-site-nav-count"
+						>{countFor(section.id, counts)}</span
 					><span class="dg-sr-only"> not published</span>
 				{/if}
 			</button>
