@@ -40,6 +40,7 @@ import {
 	setDebugLogContext,
 } from "src/utils/debugLog";
 import { SiteUpdateTracker } from "src/forestry/SiteUpdateTracker";
+import { siteTrackerNeedsRebuild } from "src/forestry/siteTrackerSync";
 import { connectWithCode } from "src/forestry/connectWithCode";
 import { confirmConnect } from "src/views/ConnectConfirmModal";
 import { findHomePageFiles } from "src/publishFile/homePage";
@@ -274,9 +275,12 @@ export default class DigitalGarden extends Plugin {
 			!!apiKey;
 
 		if (
-			enabled &&
-			this.siteUpdateTracker &&
-			this.siteTrackerApiKey === apiKey
+			!siteTrackerNeedsRebuild({
+				enabled,
+				hasTracker: this.siteUpdateTracker !== null,
+				trackerApiKey: this.siteTrackerApiKey,
+				apiKey,
+			})
 		) {
 			return;
 		}
