@@ -1,3 +1,10 @@
+import {
+	GitProvider,
+	providerForPlatform,
+} from "src/models/PublicationProvider";
+import { ForgejoSettings } from "./ForgejoSettings";
+import { SftpSettings } from "./SftpSettings";
+import { initializeCustomPathSettings } from "./CustomPathSettings";
 import { mount, unmount } from "svelte";
 import {
 	App,
@@ -14,7 +21,7 @@ import DigitalGardenSettings from "../../models/settings";
 import Publisher from "../../publisher/Publisher";
 import { getDebugLog } from "../../utils/debugLog";
 import { addFilterInput } from "./addFilterInput";
-import { GithubSettings } from "./GithubSettings";
+import { GithubSettings } from "./GitSettings";
 import RewriteSettings from "./RewriteSettings.svelte";
 import {
 	canApplyTemplate,
@@ -83,6 +90,17 @@ export default class SettingView {
 	 */
 	async switchPublishPlatform(platform: PublishPlatform) {
 		this.settings.publishPlatform = platform;
+		this.settings.publicationProvider = providerForPlatform(platform);
+
+		if (
+			platform === PublishPlatform.Forgejo ||
+			platform === PublishPlatform.SelfHosted
+		) {
+			this.settings.gitProvider =
+				platform === PublishPlatform.Forgejo
+					? GitProvider.Forgejo
+					: GitProvider.GitHub;
+		}
 		await this.saveSettings();
 		this.reInitializeSettings();
 	}
@@ -92,6 +110,27 @@ export default class SettingView {
 			return !!this.settings.forestrySettings.apiKey;
 		}
 
+		if (this.settings.publishPlatform === PublishPlatform.Forgejo) {
+			return Boolean(
+				this.settings.forgejoApiUrl &&
+					(this.settings.gitRepo || this.settings.githubRepo) &&
+					(this.settings.gitUsername ||
+						this.settings.githubUserName) &&
+					(this.settings.gitToken || this.settings.githubToken),
+			);
+		}
+
+		if (this.settings.publishPlatform === PublishPlatform.Sftp) {
+			return Boolean(
+				this.settings.sftpHost &&
+					this.settings.sftpUsername &&
+					this.settings.sftpRemoteRoot,
+			);
+		}
+
+		if (this.settings.publishPlatform === PublishPlatform.LocalFolder) {
+			return Boolean(this.settings.localExportPath);
+		}
 		const { githubRepo, githubUserName, githubToken } = this.settings;
 
 		return !!(githubRepo && githubUserName && githubToken);
@@ -134,6 +173,12 @@ export default class SettingView {
 					PublishPlatform.SelfHosted,
 					"GitHub (self-hosted)",
 				);
+				dd.addOption(PublishPlatform.Forgejo, "Forgejo");
+
+				if (Platform.isDesktop) {
+					dd.addOption(PublishPlatform.Sftp, "SFTP");
+					dd.addOption(PublishPlatform.LocalFolder, "Local folder");
+				}
 				dd.setValue(this.settings.publishPlatform);
 
 				dd.onChange(async (val) => {
@@ -145,6 +190,76 @@ export default class SettingView {
 		this.restEl = root.createDiv();
 
 		this.initializePublishPlatformSettings(platformEl);
+
+		const output = root.createEl("details");
+		output.createEl("summary", { text: "Publishing output" });
+		initializeCustomPathSettings(this, output);
+
+		new Setting(output)
+			.setName("Frontmatter format")
+			.setDesc("Format used for frontmatter in published notes.")
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("json", "JSON")
+					.addOption("yaml", "YAML")
+					.setValue(this.settings.frontmatterFormat ?? "json")
+					.onChange(async (value) => {
+						this.settings.frontmatterFormat = value as
+							| "json"
+							| "yaml";
+						await this.saveSettings();
+					}),
+			);
+
+		new Setting(output)
+			.setName("Internal link format")
+			.setDesc(
+				"Format used for internal note links in exported Markdown.",
+			)
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("markdown", "Markdown links")
+					.addOption("wikilink", "Obsidian wikilinks")
+					.setValue(this.settings.linkFormat ?? "markdown")
+					.onChange(async (value) => {
+						this.settings.linkFormat = value as
+							| "markdown"
+							| "wikilink";
+						await this.saveSettings();
+					}),
+			);
+
+		new Setting(output)
+			.setName("Publish notes by default")
+			.setDesc(
+				"Publish notes without a dg-publish property. Notes with dg-publish: false remain private.",
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.settings.publishByDefault ?? false)
+					.onChange(async (value) => {
+						this.settings.publishByDefault = value;
+						await this.saveSettings();
+					}),
+			);
+
+		new Setting(output)
+			.setName("Ignored paths")
+			.setDesc(
+				"Vault-relative notes, assets, or folders to ignore completely. Enter one path per line. Folder descendants are also ignored. These paths will not be scanned, listed, published, or deleted remotely.",
+			)
+			.addTextArea((text) =>
+				text
+					.setPlaceholder("Private\nArchive/Old note.md")
+					.setValue((this.settings.ignoredPaths ?? []).join("\n"))
+					.onChange(async (value) => {
+						this.settings.ignoredPaths = value
+							.split("\n")
+							.map((folder) => folder.trim())
+							.filter(Boolean);
+						await this.saveSettings();
+					}),
+			);
 
 		if (this.isConnected()) {
 			this.renderRest();
@@ -161,6 +276,23 @@ export default class SettingView {
 
 		if (this.settings.publishPlatform === PublishPlatform.SelfHosted) {
 			new GithubSettings(this, target);
+		} else if (this.settings.publishPlatform === PublishPlatform.Forgejo) {
+			new ForgejoSettings(this, target);
+		} else if (this.settings.publishPlatform === PublishPlatform.Sftp) {
+			new SftpSettings(target, this.settings, this.saveSettings);
+		} else if (
+			this.settings.publishPlatform === PublishPlatform.LocalFolder
+		) {
+			new Setting(target)
+				.setName("Local garden folder path")
+				.addText((input) =>
+					input
+						.setValue(this.settings.localExportPath ?? "")
+						.onChange(async (value) => {
+							this.settings.localExportPath = value.trim();
+							await this.saveSettings();
+						}),
+				);
 		} else {
 			mount(ForestrySettings, {
 				target,

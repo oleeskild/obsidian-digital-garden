@@ -75,10 +75,4 @@
 		background: var(--background-secondary);
 		font-size: var(--font-ui-smaller);
 	}
-
-	@container (max-width: 640px) {
-		.dg-pc-uline {
-			grid-template-columns: 2.5em 2.5em 1em 1fr;
-		}
-	}
 </style>

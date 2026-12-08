@@ -3,7 +3,7 @@ import DigitalGardenSiteManager from "../repositoryConnection/DigitalGardenSiteM
 import Publisher from "./Publisher";
 import { generateBlobHash } from "../utils/utils";
 import { CompiledPublishFile } from "../publishFile/PublishFile";
-import { PublishBranchStatus } from "../repositoryConnection/RepositoryConnection";
+import { CompilationCacheStore } from "./CompilationCacheStore";
 
 const NOTE_PATH = "06 Assets/Lyrics/Bright Flight.md";
 const NOTE_CONTENT = "compiled note content";
@@ -33,7 +33,20 @@ const makeCompiledNote = (
 			},
 		],
 		setRemoteHash: () => {},
+		missingRemoteAssets: [] as string[],
+		setMissingRemoteAssets(
+			this: { missingRemoteAssets: string[] },
+			paths: string[],
+		) {
+			this.missingRemoteAssets = paths;
+		},
 		compare: () => 0,
+		withCompiledFile: function (compiledFile: unknown) {
+			return {
+				...this,
+				getCompiledFile: () => compiledFile,
+			};
+		},
 	}) as unknown as CompiledPublishFile & { compile: () => unknown };
 
 const makeManager = (options: {
@@ -41,23 +54,17 @@ const makeManager = (options: {
 	remoteImageHashes: Record<string, string>;
 	notes: unknown[];
 	images?: string[];
-	branchStatus?: PublishBranchStatus;
-	contentRefs?: string[];
 }) => {
 	const siteManager = {
 		getUserGardenConnection: async () => ({
-			getPublishBranchStatus: async () => options.branchStatus,
-			getContent: async (ref: string) => {
-				options.contentRefs?.push(ref);
-
-				return { tree: [] };
-			},
+			getContent: async () => ({ tree: [] }),
 		}),
 		getNoteHashes: async () => options.remoteNoteHashes,
 		getImageHashes: async () => options.remoteImageHashes,
 	} as unknown as DigitalGardenSiteManager;
 
 	const publisher = {
+		setRemoteImageHashes: jest.fn(),
 		getFilesMarkedForPublishing: async () => ({
 			notes: options.notes,
 			images: options.images ?? [],
@@ -68,6 +75,42 @@ const makeManager = (options: {
 };
 
 describe("getPublishStatus", () => {
+	it("reports each note before compiling it", async () => {
+		const compileOrder: string[] = [];
+
+		const notes = ["first.md", "second.md"].map((path) => ({
+			...makeCompiledNote(path, NOTE_CONTENT, []),
+			compile: async function () {
+				compileOrder.push(path);
+
+				return this;
+			},
+		}));
+
+		const manager = makeManager({
+			remoteNoteHashes: {},
+			remoteImageHashes: {},
+			notes,
+		});
+		const progress: string[] = [];
+
+		await manager.getPublishStatus((update) => {
+			if (update.message.startsWith("Compiling note:")) {
+				progress.push(`${update.completed}/${update.total}`);
+				compileOrder.push(update.message);
+			}
+		});
+
+		expect(progress).toEqual(["0/2", "1/2"]);
+
+		expect(compileOrder).toEqual([
+			"Compiling note: first.md",
+			"first.md",
+			"Compiling note: second.md",
+			"second.md",
+		]);
+	});
+
 	it("treats an unchanged note with all images on the remote as published", async () => {
 		const note = makeCompiledNote(NOTE_PATH, NOTE_CONTENT, [
 			COVER_ASSET_PATH,
@@ -108,6 +151,10 @@ describe("getPublishStatus", () => {
 		expect(status.changedNotes.map((f) => f.getPath())).toEqual([
 			NOTE_PATH,
 		]);
+
+		expect(status.changedNotes[0].missingRemoteAssets).toEqual([
+			COVER_ASSET_PATH,
+		]);
 		expect(status.publishedNotes).toEqual([]);
 	});
 
@@ -126,52 +173,59 @@ describe("getPublishStatus", () => {
 			NOTE_PATH,
 		]);
 	});
-});
 
-describe("getPublishStatus with a publish branch", () => {
-	const statusFor = async (branchStatus?: PublishBranchStatus) => {
-		const contentRefs: string[] = [];
+	it("reuses a persisted compilation when its inputs and remote hash match", async () => {
+		const note = makeCompiledNote(NOTE_PATH, NOTE_CONTENT, []);
 
-		const status = await makeManager({
-			remoteNoteHashes: {},
-			remoteImageHashes: {},
-			notes: [],
-			branchStatus,
-			contentRefs,
-		}).getPublishStatus();
+		const file = {
+			path: NOTE_PATH,
+			name: "Bright Flight.md",
+			extension: "md",
+			stat: { mtime: 123, size: 42 },
+		};
+		Object.assign(note, { file });
+		const compile = jest.spyOn(note, "compile");
 
-		return { status, contentRefs };
-	};
+		const remoteNoteHashes = {
+			[NOTE_PATH]: generateBlobHash(NOTE_CONTENT),
+		};
 
-	it("reads HEAD and reports nothing when no publish branch is set", async () => {
-		const { status, contentRefs } = await statusFor(undefined);
+		const siteManager = {
+			getUserGardenConnection: async () => ({
+				getContent: async () => ({ tree: [] }),
+			}),
+			getNoteHashes: async () => remoteNoteHashes,
+			getImageHashes: async () => ({}),
+		} as unknown as DigitalGardenSiteManager;
 
-		expect(contentRefs).toEqual(["HEAD"]);
-		expect(status.missingPublishBranch).toBeUndefined();
-	});
+		const publisher = {
+			vault: { cachedRead: async () => "source" },
+			metadataCache: {
+				getCache: () => undefined,
+				getFirstLinkpathDest: () => null,
+			},
+			setRemoteImageHashes: jest.fn(),
+			getCompilerFingerprint: () => "compiler-v1",
+			getFilesMarkedForPublishing: async () => ({
+				notes: [note],
+				images: [],
+			}),
+		} as unknown as Publisher;
+		const cacheStore = new CompilationCacheStore();
 
-	it("reads the publish branch when it exists", async () => {
-		const { status, contentRefs } = await statusFor({
-			branch: "drafts",
-			exists: true,
-		});
+		const manager = new PublishStatusManager(
+			siteManager,
+			publisher,
+			cacheStore,
+		);
 
-		expect(contentRefs).toEqual(["drafts"]);
-		expect(status.missingPublishBranch).toBeUndefined();
-	});
+		await manager.getPublishStatus();
+		const second = await manager.getPublishStatus();
 
-	it("reads the default branch and says so when the publish branch is missing", async () => {
-		const { status, contentRefs } = await statusFor({
-			branch: "drafts",
-			exists: false,
-			defaultBranch: "main",
-		});
+		expect(compile).toHaveBeenCalledTimes(1);
 
-		expect(contentRefs).toEqual(["main"]);
-
-		expect(status.missingPublishBranch).toEqual({
-			branch: "drafts",
-			defaultBranch: "main",
-		});
+		expect(second.publishedNotes.map((item) => item.getPath())).toEqual([
+			NOTE_PATH,
+		]);
 	});
 });

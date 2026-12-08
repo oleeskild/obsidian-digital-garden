@@ -90,6 +90,7 @@
 	$: isForestry = siteUpdateTracker !== null;
 
 	let status: PublishStatus | null = null;
+	let statusProgress = "";
 	let loadError: LoadErrorMessage | null = null;
 	let refreshing = false;
 	let lastRefreshAt = 0;
@@ -398,7 +399,11 @@
 		}
 
 		try {
-			const s = await statusManager.getPublishStatus();
+			statusProgress = "";
+
+			const s = await statusManager.getPublishStatus((progress) => {
+				if (!background) statusProgress = progress.message;
+			});
 			status = s;
 			annotated = annotateFiles(s);
 
@@ -946,7 +951,9 @@
 			<div class="dg-pc-state-icon dg-rotate">
 				<Icon name="loader" />
 			</div>
-			<p class="dg-pc-state-body">Checking what's ready to publish…</p>
+			<p class="dg-pc-state-body">
+				{statusProgress || "Checking publication status…"}
+			</p>
 		</div>
 	{:else}
 		<div class="dg-pc-top">

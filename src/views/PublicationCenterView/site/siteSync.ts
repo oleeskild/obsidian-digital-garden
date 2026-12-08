@@ -1,8 +1,8 @@
 import { Base64 } from "js-base64";
-import type { Vault } from "obsidian";
+import { TFile, type Vault } from "obsidian";
 import type DigitalGardenSettings from "../../../models/settings";
 import type DigitalGardenSiteManager from "../../../repositoryConnection/DigitalGardenSiteManager";
-import PublishPlatformConnectionFactory from "../../../repositoryConnection/PublishPlatformConnectionFactory";
+import { arrayBufferToBase64 } from "../../../utils/utils";
 import { RepositoryConnection } from "../../../repositoryConnection/RepositoryConnection";
 import { envPath, sitePath } from "../../../publisher/paths";
 import { uploadFavicon, uploadLogo } from "../../../publisher/siteAssets";
@@ -245,31 +245,88 @@ export async function publishSiteChanges(options: {
 
 	if (assets.length === 0) return;
 
-	const connection =
-		await PublishPlatformConnectionFactory.createPublishPlatformConnection(
-			settings,
-		);
-
-	const branch = await new RepositoryConnection(
-		connection,
-	).getPublishBranch();
-
-	const target = [
-		connection.octoKit,
-		connection.userName,
-		connection.pageName,
-		branch,
-	] as const;
+	const connection = await siteManager.getUserGardenConnection();
 
 	for (const asset of assets) {
-		if (asset === "logo") await uploadLogo(vault, settings, ...target);
-		else await uploadFavicon(vault, settings, ...target);
+		if (connection instanceof RepositoryConnection) {
+			const { owner, repo } = connection.getBasePayload();
+			const branch = await connection.getPublishBranch();
+
+			if (asset === "logo") {
+				await uploadLogo(
+					vault,
+					settings,
+					connection.octokit,
+					owner,
+					repo,
+					branch,
+				);
+			} else {
+				await uploadFavicon(
+					vault,
+					settings,
+					connection.octokit,
+					owner,
+					repo,
+					branch,
+				);
+			}
+		} else {
+			await publishProviderAsset(connection, vault, settings, asset);
+		}
 
 		settings.siteAssetBaseline = {
 			logoPath: settings.siteAssetBaseline?.logoPath ?? "",
 			faviconPath: settings.siteAssetBaseline?.faviconPath ?? "",
 			[`${asset}Path`]: assetPath(settings, asset),
 		};
+	}
+}
+
+/** Sync a site asset through a provider that has no GitHub API connection. */
+async function publishProviderAsset(
+	connection: RepositoryConnection,
+	vault: Vault,
+	settings: DigitalGardenSettings,
+	asset: SiteAsset,
+) {
+	const sourcePath = assetPath(settings, asset);
+	const file = sourcePath ? vault.getAbstractFileByPath(sourcePath) : null;
+
+	if (sourcePath && !(file instanceof TFile)) {
+		throw new Error(`${sourcePath} isn't a file in your vault.`);
+	}
+
+	const extension =
+		asset === "favicon"
+			? "svg"
+			: file instanceof TFile
+			? file.extension.toLowerCase()
+			: undefined;
+	const basePath = sitePath(settings, `/${asset}`);
+
+	if (file instanceof TFile) {
+		const path = `${basePath}.${extension}`;
+		const content = arrayBufferToBase64(await vault.readBinary(file));
+		const current = await connection.getFile(path);
+
+		if (current?.content?.replace(/\s/g, "") !== content) {
+			await connection.updateFile({ path, content, sha: current?.sha });
+		}
+	}
+
+	const extensions =
+		asset === "favicon"
+			? ["svg"]
+			: ["png", "jpg", "jpeg", "gif", "svg", "webp"];
+
+	for (const ext of extensions) {
+		if (sourcePath && ext === extension) continue;
+		const path = `${basePath}.${ext}`;
+		const current = await connection.getFile(path);
+
+		if (current?.sha)
+			await connection.deleteFile(path, { sha: current.sha });
 	}
 }
 
