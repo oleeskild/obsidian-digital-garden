@@ -53,7 +53,7 @@
 	"dependencies": {
 		"@octokit/core": "^5.0.0",
 		"@sindresorhus/slugify": "^1.1.2",
-		"axios": "^1.18.1",
+		"axios": "^1.22.0",
 		"crypto-js": "^4.2.0",
 		"diff": "^5.2.2",
 		"js-base64": "^3.7.5",
@@ -72,6 +72,9 @@
 	"overrides": {
 		"svelte": "$svelte",
 		"@codemirror/language": "^6.12.4",
-		"obsidian": "$obsidian"
+		"obsidian": "$obsidian",
+		"minimatch@3": {
+			"brace-expansion": "^1.1.21"
+		}
 	}
 }
