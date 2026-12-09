@@ -296,7 +296,19 @@
 		siteChanges.set(new Map(changes.map((c) => [c.id, c])));
 	}
 
-	async function loadSite() {
+	// The site settings load on their own, not after the notes: checking
+	// every note can take a while, and the Site tab shouldn't wait for it.
+	let siteLoadInFlight: Promise<void> | null = null;
+
+	function loadSite(): Promise<void> {
+		siteLoadInFlight ??= pullSite().finally(() => {
+			siteLoadInFlight = null;
+		});
+
+		return siteLoadInFlight;
+	}
+
+	async function pullSite() {
 		siteLoading = !siteLoaded;
 		siteError = null;
 
@@ -406,7 +418,9 @@
 				? mergeSelection(prevSelected, prevAllPaths, annotated)
 				: defaultSelection(annotated);
 			validate(s);
-			loadSite();
+
+			// The first load already pulled the site on open.
+			if (background || !siteLoaded) loadSite();
 			lastRefreshAt = Date.now();
 
 			// Drop the open diff if its file no longer exists.
@@ -770,6 +784,7 @@
 	}
 
 	onMount(() => {
+		loadSite();
 		reload();
 
 		registerApi({
@@ -921,33 +936,7 @@
 </script>
 
 <div class="dg-pc-root" bind:this={rootEl}>
-	{#if loadError}
-		<div class="dg-pc-state" role="alert">
-			<div class="dg-pc-state-icon dg-pc-state-icon-error">
-				<Icon name="cloud-off" />
-			</div>
-			<h2 class="dg-pc-state-title">{loadError.title}</h2>
-			<p class="dg-pc-state-body">{loadError.body}</p>
-			<div class="dg-pc-state-actions">
-				<button class="mod-cta" on:click={reload}>Try again</button>
-				{#if loadError.cause !== "network"}
-					<button on:click={onOpenSettings}>Open settings</button>
-				{/if}
-			</div>
-			<details class="dg-pc-state-details">
-				<summary>Technical details</summary>
-				<pre>{loadError.detail}</pre>
-				<button on:click={copyLoadErrorDetails}>Copy details</button>
-			</details>
-		</div>
-	{:else if !status}
-		<div class="dg-pc-state" role="status">
-			<div class="dg-pc-state-icon dg-rotate">
-				<Icon name="loader" />
-			</div>
-			<p class="dg-pc-state-body">Checking what's ready to publish…</p>
-		</div>
-	{:else}
+	{#if status}
 		<div class="dg-pc-top">
 			<!-- First-run help is about notes; the Site tab stays clear. -->
 			{#if activeTab === "notes"}
@@ -1072,201 +1061,233 @@
 				</div>
 			{/if}
 		</div>
+	{/if}
 
-		<div class="dg-pc-tabs" role="tablist" aria-label="What to publish">
-			<button
-				role="tab"
-				class="dg-pc-tab"
-				class:is-active={activeTab === "notes"}
-				aria-selected={activeTab === "notes"}
-				on:click={() => (activeTab = "notes")}
-			>
-				Notes
-				{#if actionableCount > 0}
-					<span class="dg-pc-tab-count">{actionableCount}</span><span
-						class="dg-sr-only"
-					>
-						to review</span
-					>
-				{/if}
-			</button>
-			<button
-				role="tab"
-				class="dg-pc-tab"
-				class:is-active={activeTab === "site"}
-				aria-selected={activeTab === "site"}
-				on:click={() => (activeTab = "site")}
-			>
-				Site
-				{#if siteCount > 0}
-					<span class="dg-pc-tab-count">{siteCount}</span><span
-						class="dg-sr-only"
-					>
-						not published</span
-					>
-				{/if}
-			</button>
-		</div>
-
-		{#if activeTab === "site"}
-			<div class="dg-pc-layout" role="tabpanel">
-				<SiteTab
-					loading={siteLoading}
-					error={siteError}
-					onRetry={loadSite}
-					bind:active={siteSection}
-					pluginId={sitePluginId}
-					formVersion={siteFormVersion}
-				/>
-			</div>
-		{:else}
-			<div
-				class="dg-pc-layout"
-				role="tabpanel"
-				class:dg-pc-has-file={activePath !== null}
-				class:dg-pc-quiet={activePath === null &&
-					actionableCount === 0 &&
-					siteReady.length === 0}
-			>
-				<!-- Locked while publishing, so the plan can't change midway. -->
-				<div
-					class="dg-pc-tree-pane"
-					class:is-busy={publishing}
-					inert={publishing}
+	<div class="dg-pc-tabs" role="tablist" aria-label="What to publish">
+		<button
+			role="tab"
+			class="dg-pc-tab"
+			class:is-active={activeTab === "notes"}
+			aria-selected={activeTab === "notes"}
+			on:click={() => (activeTab = "notes")}
+		>
+			Notes
+			{#if actionableCount > 0}
+				<span class="dg-pc-tab-count">{actionableCount}</span><span
+					class="dg-sr-only"
 				>
-					<StatusFilters
-						{counts}
-						{heldOut}
-						active={activeFilters}
-						on:toggle={(e) => toggleFilter(e.detail.status)}
-					/>
-					{#if (visibleTree.children ?? []).length > 0}
-						{#if visiblePaths.length > 0}
-							<label class="dg-pc-select-all">
-								<input
-									type="checkbox"
-									checked={allVisibleSelected}
-									use:indeterminate={someVisibleSelected}
-									on:click={() =>
-										toggleSelection(
-											visiblePaths,
-											!allVisibleSelected,
-										)}
-								/>
-								<span>Select all</span>
-								<span class="dg-pc-select-all-count">
-									{#if refreshing}Updating… ·{/if}
-									{visibleSelectedCount} of {visiblePaths.length}
-									selected
-								</span>
-							</label>
-						{/if}
-						<FileTree
-							node={visibleTree}
-							{selected}
-							{activePath}
-							on:select={(e) => selectFile(e.detail.path)}
-							on:toggle={(e) =>
-								toggleSelection(
-									e.detail.paths,
-									e.detail.checked,
-								)}
-						/>
-					{:else if actionableCount === 0}
-						<div class="dg-pc-empty">
-							<p class="dg-pc-empty-title">
-								Your garden is up to date
-							</p>
-							<p>Every note marked for publishing is live.</p>
-							{#if counts.published > 0 && !activeFilters.has("published")}
-								<button
-									on:click={() => showFilters(["published"])}
-								>
-									Show published notes
-								</button>
-							{/if}
-						</div>
-					{:else}
-						<div class="dg-pc-empty">
-							<p>No notes match the filters.</p>
-							<button
-								on:click={() =>
-									showFilters(["changed", "new", "deleted"])}
-							>
-								Show notes to publish
-							</button>
-						</div>
+					to review</span
+				>
+			{/if}
+		</button>
+		<button
+			role="tab"
+			class="dg-pc-tab"
+			class:is-active={activeTab === "site"}
+			aria-selected={activeTab === "site"}
+			on:click={() => (activeTab = "site")}
+		>
+			Site
+			{#if siteCount > 0}
+				<span class="dg-pc-tab-count">{siteCount}</span><span
+					class="dg-sr-only"
+				>
+					not published</span
+				>
+			{/if}
+		</button>
+	</div>
+
+	{#if activeTab === "site"}
+		<div class="dg-pc-layout" role="tabpanel">
+			<SiteTab
+				loading={siteLoading}
+				error={siteError}
+				onRetry={loadSite}
+				bind:active={siteSection}
+				pluginId={sitePluginId}
+				formVersion={siteFormVersion}
+			/>
+		</div>
+	{:else if loadError}
+		<div class="dg-pc-layout" role="tabpanel">
+			<div class="dg-pc-state" role="alert">
+				<div class="dg-pc-state-icon dg-pc-state-icon-error">
+					<Icon name="cloud-off" />
+				</div>
+				<h2 class="dg-pc-state-title">{loadError.title}</h2>
+				<p class="dg-pc-state-body">{loadError.body}</p>
+				<div class="dg-pc-state-actions">
+					<button class="mod-cta" on:click={reload}>Try again</button>
+					{#if loadError.cause !== "network"}
+						<button on:click={onOpenSettings}>Open settings</button>
 					{/if}
 				</div>
-				<div class="dg-pc-diff-pane">
-					<DiffPane
-						path={activePath}
-						status={activeFile?.status ?? null}
-						data={diffData}
-						loading={diffLoading}
-						mode={diffMode}
-						plan={planView}
-						removal={activeFile?.status === "deleted"
-							? removalReason(activeFile.path)
-							: null}
-						on:select={(e) => selectFile(e.detail.path)}
-						on:site={() => (activeTab = "site")}
-						on:setMode={(e) => setMode(e.detail.mode)}
-						on:open={(e) => openFile(e.detail.path)}
-						on:close={closeDiff}
-					/>
-				</div>
+				<details class="dg-pc-state-details">
+					<summary>Technical details</summary>
+					<pre>{loadError.detail}</pre>
+					<button on:click={copyLoadErrorDetails}>Copy details</button
+					>
+				</details>
 			</div>
-		{/if}
+		</div>
+	{:else if !status}
+		<div class="dg-pc-layout" role="tabpanel">
+			<div class="dg-pc-state" role="status">
+				<div class="dg-pc-state-icon dg-rotate">
+					<Icon name="loader" />
+				</div>
+				<p class="dg-pc-state-body">
+					Checking what's ready to publish…
+				</p>
+			</div>
+		</div>
+	{:else}
+		<div
+			class="dg-pc-layout"
+			role="tabpanel"
+			class:dg-pc-has-file={activePath !== null}
+			class:dg-pc-quiet={activePath === null &&
+				actionableCount === 0 &&
+				siteReady.length === 0}
+		>
+			<!-- Locked while publishing, so the plan can't change midway. -->
+			<div
+				class="dg-pc-tree-pane"
+				class:is-busy={publishing}
+				inert={publishing}
+			>
+				<StatusFilters
+					{counts}
+					{heldOut}
+					active={activeFilters}
+					on:toggle={(e) => toggleFilter(e.detail.status)}
+				/>
+				{#if (visibleTree.children ?? []).length > 0}
+					{#if visiblePaths.length > 0}
+						<label class="dg-pc-select-all">
+							<input
+								type="checkbox"
+								checked={allVisibleSelected}
+								use:indeterminate={someVisibleSelected}
+								on:click={() =>
+									toggleSelection(
+										visiblePaths,
+										!allVisibleSelected,
+									)}
+							/>
+							<span>Select all</span>
+							<span class="dg-pc-select-all-count">
+								{#if refreshing}Updating… ·{/if}
+								{visibleSelectedCount} of {visiblePaths.length}
+								selected
+							</span>
+						</label>
+					{/if}
+					<FileTree
+						node={visibleTree}
+						{selected}
+						{activePath}
+						on:select={(e) => selectFile(e.detail.path)}
+						on:toggle={(e) =>
+							toggleSelection(e.detail.paths, e.detail.checked)}
+					/>
+				{:else if actionableCount === 0}
+					<div class="dg-pc-empty">
+						<p class="dg-pc-empty-title">
+							Your garden is up to date
+						</p>
+						<p>Every note marked for publishing is live.</p>
+						{#if counts.published > 0 && !activeFilters.has("published")}
+							<button on:click={() => showFilters(["published"])}>
+								Show published notes
+							</button>
+						{/if}
+					</div>
+				{:else}
+					<div class="dg-pc-empty">
+						<p>No notes match the filters.</p>
+						<button
+							on:click={() =>
+								showFilters(["changed", "new", "deleted"])}
+						>
+							Show notes to publish
+						</button>
+					</div>
+				{/if}
+			</div>
+			<div class="dg-pc-diff-pane">
+				<DiffPane
+					path={activePath}
+					status={activeFile?.status ?? null}
+					data={diffData}
+					loading={diffLoading}
+					mode={diffMode}
+					plan={planView}
+					removal={activeFile?.status === "deleted"
+						? removalReason(activeFile.path)
+						: null}
+					on:select={(e) => selectFile(e.detail.path)}
+					on:site={() => (activeTab = "site")}
+					on:setMode={(e) => setMode(e.detail.mode)}
+					on:open={(e) => openFile(e.detail.path)}
+					on:close={closeDiff}
+				/>
+			</div>
+		</div>
+	{/if}
 
-		{#if siteUpdateTracker}
-			<RecentBuilds
-				tracker={siteUpdateTracker}
-				siteUrl={settings.forestrySettings.baseUrl || null}
-				pageName={settings.forestrySettings.forestryPageName || null}
-				findNote={findVaultNote}
-				{openFile}
-				chooseHomePage={onChooseHomePage}
-			/>
-		{/if}
-
-		<PublishBar
-			{summary}
-			{hiddenSelectedCount}
-			siteHeldReason={siteCount > siteReady.length
-				? "Theme and Light or dark don't match yet, so neither is published."
-				: null}
-			{publishing}
-			{progress}
-			result={resultText}
-			failed={publishError !== null}
-			{removalReason}
-			removalShare={describeRemovalShare(
-				plan.notesToDelete.length,
-				liveNoteCount,
-			)}
-			siteUrl={(isForestry
-				? settings.forestrySettings.baseUrl
-				: settings.gardenBaseUrl) || null}
-			on:dismissResult={() => (lastResult = null)}
-			on:showHidden={() =>
-				showFilters(
-					(Object.keys(heldOut) as FileStatus[]).filter(
-						(s) => heldOut[s] > 0,
-					),
-				)}
-			blockedReason={missingBranch
-				? "Publishing is off until the publish branch exists."
-				: outOfPublishes
-				? outOfPublishesReason
-				: null}
-			notice={buildRunning
-				? "Publishing now replaces the build in progress."
-				: null}
-			on:publish={publishSelected}
-			on:refresh={refresh}
+	{#if siteUpdateTracker}
+		<RecentBuilds
+			tracker={siteUpdateTracker}
+			siteUrl={settings.forestrySettings.baseUrl || null}
+			pageName={settings.forestrySettings.forestryPageName || null}
+			findNote={findVaultNote}
+			{openFile}
+			chooseHomePage={onChooseHomePage}
 		/>
 	{/if}
+
+	<PublishBar
+		{summary}
+		{hiddenSelectedCount}
+		siteHeldReason={siteCount > siteReady.length
+			? "Theme and Light or dark don't match yet, so neither is published."
+			: null}
+		{publishing}
+		{progress}
+		result={resultText}
+		failed={publishError !== null}
+		{removalReason}
+		removalShare={describeRemovalShare(
+			plan.notesToDelete.length,
+			liveNoteCount,
+		)}
+		siteUrl={(isForestry
+			? settings.forestrySettings.baseUrl
+			: settings.gardenBaseUrl) || null}
+		on:dismissResult={() => (lastResult = null)}
+		on:showHidden={() =>
+			showFilters(
+				(Object.keys(heldOut) as FileStatus[]).filter(
+					(s) => heldOut[s] > 0,
+				),
+			)}
+		blockedReason={loadError
+			? "Publishing is off until your notes load."
+			: !status
+			? "Checking what's ready to publish…"
+			: missingBranch
+			? "Publishing is off until the publish branch exists."
+			: outOfPublishes
+			? outOfPublishesReason
+			: null}
+		notice={buildRunning
+			? "Publishing now replaces the build in progress."
+			: null}
+		on:publish={publishSelected}
+		on:refresh={refresh}
+	/>
 </div>
 
 <style>
