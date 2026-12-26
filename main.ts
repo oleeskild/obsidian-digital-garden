@@ -75,6 +75,7 @@ const DEFAULT_SETTINGS: DigitalGardenSettings = {
 	noteSettingsIsInitialized: false,
 	siteName: "Digital Garden",
 	mainLanguage: "en",
+	textDirection: "",
 	slugifyEnabled: true,
 	excalidrawSvgExportEnabled: true,
 	// Note Icon Related Settings

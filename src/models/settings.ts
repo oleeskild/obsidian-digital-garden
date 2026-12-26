@@ -17,6 +17,8 @@ export default interface DigitalGardenSettings {
 	/** CSS height for the site logo, e.g. "40" (px) or "3rem". Empty = template default. */
 	logoHeight: string;
 	mainLanguage: string;
+	/** "ltr" or "rtl". Empty = follow the main language. */
+	textDirection: string;
 	useFullResolutionImages: boolean;
 
 	siteName: string;
