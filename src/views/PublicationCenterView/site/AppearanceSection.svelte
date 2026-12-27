@@ -237,6 +237,23 @@
 </SiteRow>
 
 <SiteRow
+	id="SITE_TEXT_DIRECTION"
+	name="Text direction"
+	description="Automatic follows the main language, so Arabic, Hebrew and Persian sites read right to left."
+>
+	<select
+		class="dropdown"
+		aria-label="Text direction"
+		value={settings.textDirection}
+		on:change={setText((v) => (settings.textDirection = v))}
+	>
+		<option value="">Automatic</option>
+		<option value="ltr">Left to right</option>
+		<option value="rtl">Right to left</option>
+	</select>
+</SiteRow>
+
+<SiteRow
 	id="USE_FULL_RESOLUTION_IMAGES"
 	name="Full resolution images"
 	description="Images are compressed by default so pages load faster. Turn this on to publish them at full size."

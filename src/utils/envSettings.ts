@@ -34,6 +34,10 @@ export function generateEnvValues(
 		NOTE_ICON_FILETREE: settings.showNoteIconInFileTree,
 		NOTE_ICON_INTERNAL_LINKS: settings.showNoteIconOnInternalLink,
 		NOTE_ICON_BACK_LINKS: settings.showNoteIconOnBackLink,
+		// Only include if set (empty = follow the main language)
+		...(settings.textDirection && {
+			SITE_TEXT_DIRECTION: settings.textDirection,
+		}),
 		// Only include if set (empty = use template default size)
 		...(settings.logoHeight && {
 			LOGO_HEIGHT: settings.logoHeight,

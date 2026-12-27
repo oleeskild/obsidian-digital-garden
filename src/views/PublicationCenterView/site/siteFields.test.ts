@@ -11,6 +11,7 @@ const settings = () =>
 		baseTheme: "dark",
 		siteName: "Garden",
 		mainLanguage: "en",
+		textDirection: "",
 		gardenBaseUrl: "",
 		logoHeight: "",
 		useFullResolutionImages: false,
@@ -82,5 +83,14 @@ describe("applySiteValue", () => {
 		applySiteValue(s, "THEME", "");
 		expect(s.theme).toBe(DEFAULT_THEME_VALUE);
 		expect(generateEnvValues(s).THEME).toBeUndefined();
+	});
+
+	it("only writes a text direction that was picked", () => {
+		const s = settings();
+		applySiteValue(s, "SITE_TEXT_DIRECTION", "rtl");
+		expect(generateEnvValues(s).SITE_TEXT_DIRECTION).toBe("rtl");
+
+		applySiteValue(s, "SITE_TEXT_DIRECTION", "");
+		expect(generateEnvValues(s)).not.toHaveProperty("SITE_TEXT_DIRECTION");
 	});
 });

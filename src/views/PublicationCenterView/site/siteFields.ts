@@ -83,6 +83,13 @@ export const SITE_FIELDS: SiteFieldDef[] = [
 		kind: "text",
 	},
 	{
+		id: "SITE_TEXT_DIRECTION",
+		keys: ["SITE_TEXT_DIRECTION"],
+		section: "appearance",
+		label: "Text direction",
+		kind: "text",
+	},
+	{
 		id: "USE_FULL_RESOLUTION_IMAGES",
 		keys: ["USE_FULL_RESOLUTION_IMAGES"],
 		section: "appearance",
@@ -287,6 +294,9 @@ export function applySiteValue(
 			break;
 		case "SITE_MAIN_LANGUAGE":
 			settings.mainLanguage = value;
+			break;
+		case "SITE_TEXT_DIRECTION":
+			settings.textDirection = value;
 			break;
 		case "USE_FULL_RESOLUTION_IMAGES":
 			settings.useFullResolutionImages = bool;
