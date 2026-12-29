@@ -130,16 +130,15 @@ export class DataviewCompiler {
 		file: PublishFile,
 		dvApi: DataviewApi,
 	): string | undefined {
+		const expression = query.trim();
+		if (!expression) return undefined;
+
 		try {
-			const dataviewResult = dvApi.tryEvaluate(query.trim(), {
+			const dataviewResult = dvApi.tryEvaluate(expression, {
 				this: dvApi.page(file.getPath()) ?? {},
 			});
 
-			if (dataviewResult) {
-				return dataviewResult.toString() ?? "";
-			}
-
-			return undefined;
+			return dataviewResult?.toString() ?? dvApi.settings.renderNullAs;
 		} catch (e) {
 			console.log(e);
 

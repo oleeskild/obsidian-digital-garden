@@ -114,6 +114,16 @@ describe("DataviewCompiler", () => {
 		);
 	});
 
+	it("leaves literal query prefixes and unrelated code alone", async () => {
+		const api = mockApi();
+		const text = "`=`, `= `, `arg: type = default` and `= this.file.name`";
+
+		const result = await new DataviewCompiler().compile(file)(text);
+
+		expect(result).toBe("`=`, `= `, `arg: type = default` and evaluated");
+		expect(api.tryEvaluate).toHaveBeenCalledTimes(1);
+	});
+
 	it("evaluates inline queries", async () => {
 		const api = mockApi({ tryEvaluate: jest.fn(() => "my-note") });
 
@@ -125,6 +135,24 @@ describe("DataviewCompiler", () => {
 			this: {},
 		});
 		expect(result).toBe("Name: my-note");
+	});
+
+	it("uses the configured placeholder only for nullish results", async () => {
+		mockApi({
+			settings: { inlineQueryPrefix: "=", renderNullAs: "(none)" },
+			tryEvaluate: jest
+				.fn()
+				.mockReturnValueOnce(null)
+				.mockReturnValueOnce(0)
+				.mockReturnValueOnce(false)
+				.mockReturnValueOnce(""),
+		});
+
+		const result = await new DataviewCompiler().compile(file)(
+			"`=this.aliases`|`=0`|`=false`|`=\"\"`",
+		);
+
+		expect(result).toBe("(none)|0|false|");
 	});
 
 	it("evaluates inline queries inside markdown link destinations", async () => {
