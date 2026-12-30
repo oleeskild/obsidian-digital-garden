@@ -1224,9 +1224,11 @@ export class GardenPageCompiler implements ITextNodeProcessor {
 							.join(" ");
 					}
 
-					//Alt 2: [image.png|meta1 meta2]
+					//Alt 3: [image.png|meta1|meta2]
 					if (lastValueIsMetaData) {
-						metaData = `${lastValue}`;
+						metaData = metaData
+							? `${metaData} ${lastValue}`
+							: lastValue;
 					}
 
 					const linkedFile = this.resolveLinkedFile(
